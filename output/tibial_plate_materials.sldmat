@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<mstns:materials xmlns:mstns="http://www.solidworks.com/sldmaterials" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:sldcolorswatch="http://www.solidworks.com/sldcolorswatch" version="2008.03">
+  <curves id="curve0">
+    <point x="1.0" y="1.0"/>
+    <point x="2.0" y="1.0"/>
+    <point x="3.0" y="1.0"/>
+  </curves>
+  <classification name="Project Titanium">
+    <material name="Ti-6Al-4V Grade 5 (ASTM B265)" description="Ti-6Al-4V (Grade 5) per project specification: E = 114 GPa, yield = 880 MPa, shear yield = 550 MPa, Poisson 0.34, density 4430 kg/m^3. Sources: ASTM B265, ASM Handbook Vol. 2.">
+      <shaders>
+        <pwshader2 name="satin finish titanium" isNewShader="1" path="\metal\titanium\satin finish titanium.p2m"/>
+        <cgshader2 name="defaultplastic" ignorescolor="false"/>
+      </shaders>
+      <swatchcolor RGB="b2b2b2">
+        <sldcolorswatch:Optical Ambient="1.00000" Transparency="0.00000" Diffuse="1.00000" Specularity="1.00000" Shininess="0.200000" Emission="0.300000"/>
+      </swatchcolor>
+      <xhatch name="ISO (steel)" angle="0.0" scale="1.0"/>
+      <physicalproperties>
+        <EX displayname="Elastic modulus" value="0.114E+12"/>
+        <NUXY displayname="Poisson's ratio" value="0.34"/>
+        <GXY displayname="Shear modulus" value="42537313433"/>
+        <DENS displayname="Density" value="4430"/>
+        <KX displayname="Thermal conductivity" value="6.7"/>
+        <C displayname="Specific heat" value="526"/>
+        <SIGXT displayname="Tensile strength" value="0.95E+09"/>
+        <SIGYLD displayname="Yield strength" value="0.88E+09"/>
+      </physicalproperties>
+    </material>
+  </classification>
+  <classification name="Project Bone">
+    <material name="Cortical Bone (generic, transversely isotropic simplified)" description="Generic human cortical bone, isotropic simplification: E = 17 GPa, Poisson 0.30, density 1900 kg/m^3, ultimate tensile strength 130 MPa (Reilly and Burstein 1975; Bayraktar et al. 2004).">
+      <shaders>
+        <pwshader2 name="matte beige" isNewShader="1" path="\plastic\matte\matte beige.p2m"/>
+        <cgshader2 name="defaultplastic" ignorescolor="false"/>
+      </shaders>
+      <swatchcolor RGB="e8d9b5">
+        <sldcolorswatch:Optical Ambient="1.00000" Transparency="0.00000" Diffuse="1.00000" Specularity="0.30000" Shininess="0.100000" Emission="0.000000"/>
+      </swatchcolor>
+      <xhatch name="ANSI32 (Steel)" angle="0.0" scale="1.0"/>
+      <physicalproperties>
+        <EX displayname="Elastic modulus" value="0.17E+11"/>
+        <NUXY displayname="Poisson's ratio" value="0.30"/>
+        <GXY displayname="Shear modulus" value="0.6538E+10"/>
+        <DENS displayname="Density" value="1900"/>
+        <KX displayname="Thermal conductivity" value="0.4"/>
+        <C displayname="Specific heat" value="1300"/>
+        <SIGXT displayname="Tensile strength" value="0.13E+09"/>
+        <SIGYLD displayname="Yield strength" value="0.115E+09"/>
+      </physicalproperties>
+    </material>
+  </classification>
+</mstns:materials>

@@ -1,0 +1,1006 @@
+' ============================================================================
+'  plate_macro.swb
+'  Tibial Locking Compression Plate (LCP-style) - parametric SOLIDWORKS builder
+'
+'  Target   : SOLIDWORKS 2025 (API revision 33), part template in MMGS
+'  Language : SOLIDWORKS VBA (late-bound; no type-library references required)
+'  Run      : Tools > Macro > Run... > plate_macro.swb (module plate_macro1, Sub main)
+'             or ISldWorks::RunMacro2 "plate_macro.swb", "plate_macro1", "main"
+'  Output   : <OUT_DIR>\plate.SLDPRT
+'             <OUT_DIR>\tibial_plate_materials.sldmat  (Ti-6Al-4V, project spec)
+'             <OUT_DIR>\plate_build_log.txt            (self-check log)
+'
+'  Model axes: plate length along X, thickness along +Y (top face at Y = T),
+'              width along Z.  Origin at the plate centre on the bottom face.
+'
+'  Feature tree produced (every dimension linked to a global variable):
+'    Plate_Base          Boss-Extrude of a centred LENGTH x WIDTH rectangle, PLATE_THICKNESS
+'    End_Chamfers        45 deg x END_CHAMFER chamfer on the 4 transverse end edges
+'    Relief_Channel      smooth circular-segment channel (CHANNEL_WIDTH x CHANNEL_DEPTH)
+'                        cut along the full length of the top face
+'    Locking_Hole_Seed   HOLE_DIAMETER through hole at x = -FIRST_HOLE_OFFSET
+'    Top_Surface_Plane   reference plane offset PLATE_THICKNESS from Top Plane
+'    Countersink_Seed    conical seat, included angle COUNTERSINK_ANGLE, depth CSK_DEPTH
+'    Hole_Pattern        linear pattern of hole + countersink, HOLE_COUNT x HOLE_SPACING
+'    F382_Roller_Lines   split lines for ASTM F382 four-point bending: support lines
+'                        at +/-SUPPORT_SPAN/2 and loading strips ROLLER_CONTACT wide
+'                        at +/-LOAD_SPAN/2
+'    Plate_Axis_X        reference axis along the plate (torsion study reference)
+'
+'  Note: SOLIDWORKS reserves the global-variable name "Thickness" for sheet
+'  metal, so the plate thickness variable is named PLATE_THICKNESS.
+'  All geometry selection uses IModelDocExtension::SelectByRay (deterministic,
+'  view-independent) instead of coordinate picks.
+' ============================================================================
+Option Explicit
+
+' ---------------------------------------------------------------------------
+' DESIGN PARAMETERS  -> written into the Equation Manager as global variables
+' ---------------------------------------------------------------------------
+Const LENGTH_MM As Double = 200
+Const WIDTH_MM As Double = 14
+Const THICKNESS_MM As Double = 4.5
+Const HOLE_SPACING_MM As Double = 18
+Const HOLE_COUNT As Long = 10
+Const HOLE_DIAMETER_MM As Double = 4.5
+Const COUNTERSINK_ANGLE_DEG As Double = 82
+Const CSK_DEPTH_MM As Double = 1
+Const END_CHAMFER_MM As Double = 2
+Const CHANNEL_WIDTH_MM As Double = 3
+Const CHANNEL_DEPTH_MM As Double = 1
+' ASTM F382 four-point-bend fixture geometry (FEA reference split lines)
+Const SUPPORT_SPAN_MM As Double = 100
+Const LOAD_SPAN_MM As Double = 20
+Const ROLLER_CONTACT_MM As Double = 1
+
+Const OUT_DIR As String = "C:\Users\ahans\tibial-plate-f382\output\"
+Const PART_FILE As String = "plate.SLDPRT"
+Const MAT_DB As String = "tibial_plate_materials.sldmat"
+Const MAT_NAME As String = "Ti-6Al-4V Grade 5 (ASTM B265)"
+Const SW_MAT_DB As String = "C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\lang\english\sldmaterials\solidworks materials.sldmat"
+Const SW_MAT_NAME As String = "Ti-6Al-4VSolution treated and aged (SS)"
+Const LOG_FILE As String = "plate_build_log.txt"
+
+' ---- SOLIDWORKS API constants (swconst.tlb, SOLIDWORKS 2025) ----
+Const swDefaultTemplatePart As Long = 8
+Const swInputDimValOnCreate As Long = 10
+Const swFileLocationsMaterialDatabases As Long = 28
+Const swUnitSystem As Long = 263
+Const swUnitSystem_MMGS As Long = 5
+Const swEndCondBlind As Long = 0
+Const swEndCondThroughAll As Long = 1
+Const swEndCondThroughAllBoth As Long = 9
+Const swChamferAngleDistance As Long = 1
+Const swRefPlaneDistance As Long = 8
+Const swRefPlaneOptionFlip As Long = 256
+Const swSaveAsCurrentVersion As Long = 0
+Const swSaveAsOptions_Silent As Long = 1
+Const swSolidBody As Long = 0
+Const swSelEDGES As Long = 1
+Const swSelFACES As Long = 2
+Const swDelete_Absorbed As Long = 1
+Const swViewDisplayHideAllTypes As Long = 198
+Const RAY_R As Double = 0.0003
+Const PI As Double = 3.14159265358979
+
+Dim swApp As Object
+Dim swModel As Object
+Dim swModelExt As Object
+Dim swSketchMgr As Object
+Dim swFeatMgr As Object
+Dim swSelMgr As Object
+Dim swEqnMgr As Object
+Dim logNum As Integer
+Dim curStep As String
+Dim nChecksFailed As Long
+Dim lastBox As Variant
+Dim lastTypeStr As String
+Dim origMatLocs As String
+
+' ============================================================================
+Sub main()
+    On Error GoTo ErrHandler
+    Set swApp = Application.SldWorks
+    OpenLog
+    LogMsg "plate_macro.swb start  (SOLIDWORKS revision " & swApp.RevisionNumber & ")"
+    swApp.SetUserPreferenceToggle swInputDimValOnCreate, False
+
+    curStep = "new document"
+    Dim tmpl As String
+    tmpl = swApp.GetUserPreferenceStringValue(swDefaultTemplatePart)
+    Set swModel = swApp.NewDocument(tmpl, 0, 0#, 0#)
+    If swModel Is Nothing Then
+        LogMsg "FATAL: could not create a part from template " & tmpl
+        CloseLog
+        Exit Sub
+    End If
+    Set swModelExt = swModel.Extension
+    Set swSketchMgr = swModel.SketchManager
+    Set swFeatMgr = swModel.FeatureManager
+    Set swSelMgr = swModel.SelectionManager
+    swSketchMgr.AddToDB = True
+    swSketchMgr.DisplayWhenAdded = False
+    swModelExt.SetUserPreferenceInteger swUnitSystem, 0, swUnitSystem_MMGS
+    LogMsg "part created from " & tmpl & "  (units set to MMGS)"
+
+    curStep = "global variables":      AddGlobalVariables
+    curStep = "Plate_Base":            BuildBase
+    curStep = "End_Chamfers":          BuildEndChamfers
+    curStep = "Relief_Channel":        BuildReliefChannel
+    curStep = "Locking_Hole_Seed":     BuildSeedHole
+    curStep = "Countersink_Seed":      BuildSeedCountersink
+    curStep = "Hole_Pattern":          BuildHolePattern
+    curStep = "F382_Roller_Lines":     BuildF382SplitLines
+    curStep = "Plate_Axis_X":          BuildTorsionAxis
+    curStep = "material":              ApplyMaterial
+    curStep = "verification":          VerifyGeometry
+    curStep = "save":                  SavePart
+    If Len(origMatLocs) > 0 Then
+        swApp.SetUserPreferenceStringValue swFileLocationsMaterialDatabases, origMatLocs
+        LogMsg "   material database locations restored to the user's original setting"
+    End If
+
+    LogMsg "plate_macro.swb finished; failed checks = " & nChecksFailed
+    CloseLog
+    Exit Sub
+ErrHandler:
+    LogMsg "ERROR in step [" & curStep & "]: " & Err.Number & " - " & Err.Description
+    nChecksFailed = nChecksFailed + 1
+    Resume Next
+End Sub
+
+' ============================================================================
+' 1. GLOBAL VARIABLES
+' ============================================================================
+Private Sub AddGlobalVariables()
+    Set swEqnMgr = swModel.GetEquationMgr
+    LogMsg "-- global variables"
+    AddEqn """LENGTH"" = " & LENGTH_MM
+    AddEqn """WIDTH"" = " & WIDTH_MM
+    AddEqn """PLATE_THICKNESS"" = " & THICKNESS_MM
+    AddEqn """HOLE_SPACING"" = " & HOLE_SPACING_MM
+    AddEqn """HOLE_COUNT"" = " & HOLE_COUNT
+    AddEqn """HOLE_DIAMETER"" = " & HOLE_DIAMETER_MM
+    AddEqn """COUNTERSINK_ANGLE"" = " & COUNTERSINK_ANGLE_DEG
+    AddEqn """CSK_DEPTH"" = " & CSK_DEPTH_MM
+    AddEqn """END_CHAMFER"" = " & END_CHAMFER_MM
+    AddEqn """CHANNEL_WIDTH"" = " & CHANNEL_WIDTH_MM
+    AddEqn """CHANNEL_DEPTH"" = " & CHANNEL_DEPTH_MM
+    AddEqn """SUPPORT_SPAN"" = " & SUPPORT_SPAN_MM
+    AddEqn """LOAD_SPAN"" = " & LOAD_SPAN_MM
+    AddEqn """ROLLER_CONTACT"" = " & ROLLER_CONTACT_MM
+    ' derived quantities (angles in degrees: document angular unit)
+    AddEqn """FIRST_HOLE_OFFSET"" = (""HOLE_COUNT"" - 1) * ""HOLE_SPACING"" / 2"
+    AddEqn """CSK_TOP_DIA"" = ""HOLE_DIAMETER"" + 2 * ""CSK_DEPTH"" * tan(""COUNTERSINK_ANGLE"" / 2)"
+    AddEqn """CHANNEL_RADIUS"" = ""CHANNEL_WIDTH"" ^ 2 / (8 * ""CHANNEL_DEPTH"") + ""CHANNEL_DEPTH"" / 2"
+End Sub
+
+Private Sub AddEqn(eq As String)
+    Dim idx As Long
+    idx = swEqnMgr.Add2(-1, eq, True)
+    If idx >= 0 Then
+        LogMsg "   eq[" & idx & "]  " & eq & "   => " & swEqnMgr.Value(idx)
+    Else
+        LogMsg "   !! equation FAILED: " & eq
+        nChecksFailed = nChecksFailed + 1
+    End If
+End Sub
+
+' ============================================================================
+' 2. BASE PLATE
+' ============================================================================
+Private Sub BuildBase()
+    Dim vSegs As Variant, swFeat As Object
+    LogMsg "-- Plate_Base"
+    swModel.ClearSelection2 True
+    swModelExt.SelectByID2 "Top Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+    swSketchMgr.InsertSketch True
+    vSegs = swSketchMgr.CreateCenterRectangle(0, 0, 0, mm(LENGTH_MM / 2), mm(WIDTH_MM / 2), 0)
+    LinkRectangleDims vSegs, "PlateLength", """LENGTH""", "PlateWidth", """WIDTH"""
+    swSketchMgr.InsertSketch True
+    RenameLastFeature "Sketch1", "Plate_Profile"
+    Set swFeat = swFeatMgr.FeatureExtrusion2(True, False, False, swEndCondBlind, swEndCondBlind, _
+        mm(THICKNESS_MM), 0, False, False, False, False, 0, 0, False, False, False, False, _
+        True, True, True, 0, 0, False)
+    swFeat.Name = "Plate_Base"
+    ' the top face must be at +Y = T: cast a ray downward from above the plate
+    FaceTypeRay mm(20), mm(30), mm(4), 0, -1, 0
+    If Not (lastTypeStr = "PLANE" And Abs(lastBox(4) - mm(THICKNESS_MM)) < 0.00001) Then
+        LogMsg "   base extruded toward -Y -> reversing direction"
+        ReverseExtrude swFeat
+    End If
+    FaceTypeRay mm(20), mm(30), mm(4), 0, -1, 0
+    Check "top face at Y = PLATE_THICKNESS", Abs(lastBox(4) - mm(THICKNESS_MM)) < 0.00001
+    LinkFeatureDim "Plate_Base", mm(THICKNESS_MM), "PlateThickness", """PLATE_THICKNESS"""
+End Sub
+
+' ============================================================================
+' 3. END CHAMFERS  (45 deg x END_CHAMFER on the four transverse end edges)
+' ============================================================================
+Private Sub BuildEndChamfers()
+    Dim swFeat As Object, n As Long, ok As Boolean
+    LogMsg "-- End_Chamfers"
+    swModel.ClearSelection2 True
+    ok = SelEdgeRay(-mm(LENGTH_MM / 2), -mm(30), 0, 0, 1, 0, False)      ' bottom edge, -X end
+    ok = SelEdgeRay(mm(LENGTH_MM / 2), -mm(30), 0, 0, 1, 0, True)        ' bottom edge, +X end
+    ok = SelEdgeRay(-mm(LENGTH_MM / 2), mm(30), 0, 0, -1, 0, True)       ' top edge, -X end
+    ok = SelEdgeRay(mm(LENGTH_MM / 2), mm(30), 0, 0, -1, 0, True)        ' top edge, +X end
+    n = swSelMgr.GetSelectedObjectCount2(-1)
+    Check "4 end edges selected for chamfer (got " & n & ")", n = 4
+    Set swFeat = swFeatMgr.InsertFeatureChamfer(0, swChamferAngleDistance, mm(END_CHAMFER_MM), PI / 4, 0, 0, 0, 0)
+    swFeat.Name = "End_Chamfers"
+    LinkFeatureDim "End_Chamfers", mm(END_CHAMFER_MM), "ChamferDist", """END_CHAMFER"""
+    FaceTypeRay mm(LENGTH_MM / 2 - 1), mm(30), mm(4), 0, -1, 0
+    Check "45deg chamfer face at +X top end (y-span " & Format((lastBox(4) - lastBox(1)) * 1000, "0.00") & " mm)", _
+        Abs((lastBox(4) - lastBox(1)) - mm(END_CHAMFER_MM)) < 0.00001
+    FaceTypeRay -mm(LENGTH_MM / 2 - 1), -mm(30), mm(4), 0, 1, 0
+    Check "45deg chamfer face at -X bottom end (y-span " & Format((lastBox(4) - lastBox(1)) * 1000, "0.00") & " mm)", _
+        Abs((lastBox(4) - lastBox(1)) - mm(END_CHAMFER_MM)) < 0.00001
+    FaceTypeRay mm(20), mm(THICKNESS_MM / 2), mm(30), 0, 0, -1
+    Check "no chamfer on the long edges (side face spans full thickness, y-span " & Format((lastBox(4) - lastBox(1)) * 1000, "0.00") & " mm)", _
+        Abs((lastBox(4) - lastBox(1)) - mm(THICKNESS_MM)) < 0.00001
+End Sub
+
+' ============================================================================
+' 4. RELIEF CHANNEL  (circular segment: chord CHANNEL_WIDTH, sagitta CHANNEL_DEPTH)
+'    A circle of radius R = w^2/(8d) + d/2 centred at Y = T - d + R is cut
+'    through the whole length; only the segment below the top face removes
+'    material, giving a smooth channel with no stress-raising corners.
+' ============================================================================
+Private Sub BuildReliefChannel()
+    Dim R As Double, yc As Double, swSeg As Object, dd As Object, swFeat As Object, swCtr As Object
+    LogMsg "-- Relief_Channel"
+    R = CHANNEL_WIDTH_MM ^ 2 / (8 * CHANNEL_DEPTH_MM) + CHANNEL_DEPTH_MM / 2
+    yc = THICKNESS_MM - CHANNEL_DEPTH_MM + R
+    swModel.ClearSelection2 True
+    swModelExt.SelectByID2 "Right Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+    swSketchMgr.InsertSketch True
+    Set swSeg = swSketchMgr.CreateCircleByRadius(0, mm(yc), 0, mm(R))
+    swModel.ClearSelection2 True
+    swSeg.Select4 False, Nothing
+    Set dd = swModel.AddDiameterDimension2(mm(R + 3), mm(yc + R + 2), 0)
+    LinkSketchDim dd, "ChannelDia", "2 * ""CHANNEL_RADIUS"""
+    Set swCtr = swSeg.GetCenterPoint2
+    swModel.ClearSelection2 True
+    swCtr.Select4 False, Nothing
+    swModelExt.SelectByID2 "Point1@Origin", "EXTSKETCHPOINT", 0, 0, 0, True, 0, Nothing, 0
+    Set dd = swModel.AddVerticalDimension2(mm(R + 6), mm(yc / 2), 0)
+    LinkSketchDim dd, "ChannelCtrHeight", """PLATE_THICKNESS"" - ""CHANNEL_DEPTH"" + ""CHANNEL_RADIUS"""
+    swModel.ClearSelection2 True
+    swCtr.Select4 False, Nothing
+    swModelExt.SelectByID2 "Point1@Origin", "EXTSKETCHPOINT", 0, 0, 0, True, 0, Nothing, 0
+    swModel.SketchAddConstraints "sgVERTICALPOINTS2D"
+    swModel.ClearSelection2 True
+    swSketchMgr.InsertSketch True
+    RenameLastFeature "Sketch2", "Channel_Profile"
+    ' double-ended cut (Sd = False), through all in both directions
+    Set swFeat = swFeatMgr.FeatureCut3(False, False, False, swEndCondThroughAll, swEndCondThroughAll, _
+        0, 0, False, False, False, False, 0, 0, False, False, False, False, _
+        False, True, True, False, False, False, 0, 0, False)
+    If swFeat Is Nothing Then
+        LogMsg "   !! channel cut failed"
+        nChecksFailed = nChecksFailed + 1
+        Exit Sub
+    End If
+    swFeat.Name = "Relief_Channel"
+    FaceTypeRay mm(20), mm(30), 0, 0, -1, 0
+    Check "channel floor is a cylinder with lowest point at Y = T - depth (got " & Format(lastBox(1) * 1000, "0.000") & " mm)", _
+        lastTypeStr = "CYLINDER" And Abs(lastBox(1) - mm(THICKNESS_MM - CHANNEL_DEPTH_MM)) < 0.00001
+    Check "channel spans full plate length (floor face x-span " & Format((lastBox(3) - lastBox(0)) * 1000, "0.0") & " mm)", (lastBox(3) - lastBox(0)) > mm(LENGTH_MM - 5)
+    FaceTypeRay mm(20), mm(30), mm(4), 0, -1, 0
+    Check "top face outside channel still at Y = T", lastTypeStr = "PLANE" And Abs(lastBox(4) - mm(THICKNESS_MM)) < 0.00001
+End Sub
+
+' ============================================================================
+' 5. SEED LOCKING HOLE  (through hole at x = -FIRST_HOLE_OFFSET)
+' ============================================================================
+Private Sub BuildSeedHole()
+    Dim x0 As Double, swSeg As Object, dd As Object, swFeat As Object, swCtr As Object
+    LogMsg "-- Locking_Hole_Seed"
+    x0 = -(HOLE_COUNT - 1) * HOLE_SPACING_MM / 2
+    swModel.ClearSelection2 True
+    swModelExt.SelectByID2 "Top Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+    swSketchMgr.InsertSketch True
+    Set swSeg = swSketchMgr.CreateCircleByRadius(mm(x0), 0, 0, mm(HOLE_DIAMETER_MM / 2))
+    swModel.ClearSelection2 True
+    swSeg.Select4 False, Nothing
+    Set dd = swModel.AddDiameterDimension2(mm(x0), mm(12), 0)
+    LinkSketchDim dd, "HoleDia", """HOLE_DIAMETER"""
+    Set swCtr = swSeg.GetCenterPoint2
+    swModel.ClearSelection2 True
+    swCtr.Select4 False, Nothing
+    swModelExt.SelectByID2 "Point1@Origin", "EXTSKETCHPOINT", 0, 0, 0, True, 0, Nothing, 0
+    Set dd = swModel.AddHorizontalDimension2(mm(x0 / 2), mm(-12), 0)
+    LinkSketchDim dd, "HoleOffset", """FIRST_HOLE_OFFSET"""
+    swModel.ClearSelection2 True
+    swCtr.Select4 False, Nothing
+    swModelExt.SelectByID2 "Point1@Origin", "EXTSKETCHPOINT", 0, 0, 0, True, 0, Nothing, 0
+    swModel.SketchAddConstraints "sgHORIZONTALPOINTS2D"
+    swModel.ClearSelection2 True
+    swSketchMgr.InsertSketch True
+    RenameLastFeature "Sketch3", "Hole_Profile"
+    ' double-ended cut (Sd = False), through all in both directions
+    Set swFeat = swFeatMgr.FeatureCut3(False, False, False, swEndCondThroughAll, swEndCondThroughAll, _
+        0, 0, False, False, False, False, 0, 0, False, False, False, False, _
+        False, True, True, False, False, False, 0, 0, False)
+    If swFeat Is Nothing Then
+        LogMsg "   !! hole cut failed"
+        nChecksFailed = nChecksFailed + 1
+        Exit Sub
+    End If
+    swFeat.Name = "Locking_Hole_Seed"
+    FaceTypeRay mm(x0), mm(THICKNESS_MM / 2), 0, 1, 0, 0
+    Check "seed hole cylinder at x = " & x0 & " (x-span " & Format((lastBox(3) - lastBox(0)) * 1000, "0.00") & " mm)", _
+        lastTypeStr = "CYLINDER" And Abs((lastBox(3) - lastBox(0)) - mm(HOLE_DIAMETER_MM)) < 0.00001
+    Check "hole passes through full thickness", Abs((lastBox(4) - lastBox(1)) - mm(THICKNESS_MM - CHANNEL_DEPTH_MM)) < 0.00001 Or Abs((lastBox(4) - lastBox(1)) - mm(THICKNESS_MM)) < 0.00001
+End Sub
+
+' ============================================================================
+' 6. SEED COUNTERSINK  (conical seat: included angle COUNTERSINK_ANGLE, depth CSK_DEPTH)
+'    Sketched on a plane coincident with the top face and cut into the plate
+'    with a draft equal to half the included angle (cone narrows to the hole).
+' ============================================================================
+Private Sub BuildSeedCountersink()
+    Dim x0 As Double, rTop As Double, halfAng As Double, swFeat As Object, swPlaneFeat As Object
+    Dim swSeg As Object, dd As Object, tries As Long, ok As Boolean, swCtr As Object
+    LogMsg "-- Top_Surface_Plane / Countersink_Seed"
+    x0 = -(HOLE_COUNT - 1) * HOLE_SPACING_MM / 2
+    halfAng = COUNTERSINK_ANGLE_DEG / 2 * PI / 180
+    rTop = (HOLE_DIAMETER_MM + 2 * CSK_DEPTH_MM * Tan(halfAng)) / 2
+
+    ' --- reference plane on the top surface
+    swModel.ClearSelection2 True
+    swModelExt.SelectByID2 "Top Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+    Set swPlaneFeat = swFeatMgr.InsertRefPlane(swRefPlaneDistance, mm(THICKNESS_MM), 0, 0, 0, 0)
+    swPlaneFeat.Name = "Top_Surface_Plane"
+    If PlaneOffsetY(swPlaneFeat) < 0 Then
+        LogMsg "   plane created below the part -> recreating flipped"
+        swModel.ClearSelection2 True
+        swModelExt.SelectByID2 "Top_Surface_Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+        swModelExt.DeleteSelection2 swDelete_Absorbed
+        swModel.ClearSelection2 True
+        swModelExt.SelectByID2 "Top Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+        Set swPlaneFeat = swFeatMgr.InsertRefPlane(swRefPlaneDistance + swRefPlaneOptionFlip, mm(THICKNESS_MM), 0, 0, 0, 0)
+        swPlaneFeat.Name = "Top_Surface_Plane"
+    End If
+    Check "Top_Surface_Plane at Y = +PLATE_THICKNESS", Abs(PlaneOffsetY(swPlaneFeat) - mm(THICKNESS_MM)) < 0.000001
+    LinkFeatureDim "Top_Surface_Plane", mm(THICKNESS_MM), "PlaneOffset", """PLATE_THICKNESS"""
+
+    ' --- countersink profile
+    swModel.ClearSelection2 True
+    swModelExt.SelectByID2 "Top_Surface_Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+    swSketchMgr.InsertSketch True
+    Set swSeg = swSketchMgr.CreateCircleByRadius(mm(x0), 0, 0, mm(rTop))
+    swModel.ClearSelection2 True
+    swSeg.Select4 False, Nothing
+    Set dd = swModel.AddDiameterDimension2(mm(x0), mm(12), 0)
+    LinkSketchDim dd, "CskTopDia", """CSK_TOP_DIA"""
+    Set swCtr = swSeg.GetCenterPoint2
+    swModel.ClearSelection2 True
+    swCtr.Select4 False, Nothing
+    swModelExt.SelectByID2 "Point1@Origin", "EXTSKETCHPOINT", 0, 0, 0, True, 0, Nothing, 0
+    Set dd = swModel.AddHorizontalDimension2(mm(x0 / 2), mm(-12), 0)
+    LinkSketchDim dd, "CskOffset", """FIRST_HOLE_OFFSET"""
+    swModel.ClearSelection2 True
+    swCtr.Select4 False, Nothing
+    swModelExt.SelectByID2 "Point1@Origin", "EXTSKETCHPOINT", 0, 0, 0, True, 0, Nothing, 0
+    swModel.SketchAddConstraints "sgHORIZONTALPOINTS2D"
+    swModel.ClearSelection2 True
+    swSketchMgr.InsertSketch True
+    RenameLastFeature "Sketch4", "Countersink_Profile"
+
+    ' --- blind cut of depth CSK_DEPTH into the plate with draft = half angle.
+    '     FeatureCut3 args: Sd=single-ended, Flip=flip SIDE to cut (must stay
+    '     False), Dir=flip direction, draft on, draft outward flag, angle (rad).
+    '     A cut that points away from the body is rejected by SOLIDWORKS
+    '     (returns Nothing), so the direction flag is retried if needed.
+    Set swFeat = swFeatMgr.FeatureCut3(True, False, False, swEndCondBlind, swEndCondBlind, _
+        mm(CSK_DEPTH_MM), 0, True, False, False, False, halfAng, 0, False, False, False, False, _
+        False, True, True, False, False, False, 0, 0, False)
+    If swFeat Is Nothing Then
+        LogMsg "   countersink cut pointed away from the body -> retrying with flipped direction"
+        swModel.ClearSelection2 True
+        swModelExt.SelectByID2 "Countersink_Profile", "SKETCH", 0, 0, 0, False, 0, Nothing, 0
+        Set swFeat = swFeatMgr.FeatureCut3(True, False, True, swEndCondBlind, swEndCondBlind, _
+            mm(CSK_DEPTH_MM), 0, True, False, False, False, halfAng, 0, False, False, False, False, _
+            False, True, True, False, False, False, 0, 0, False)
+    End If
+    If swFeat Is Nothing Then
+        LogMsg "   !! countersink cut failed"
+        nChecksFailed = nChecksFailed + 1
+        Exit Sub
+    End If
+    swFeat.Name = "Countersink_Seed"
+    ok = CountersinkOK(x0, halfAng)
+    tries = 0
+    Do While (Not ok) And tries < 3
+        tries = tries + 1
+        LogMsg "   countersink check failed (attempt " & tries & ") -> toggling cut direction/draft"
+        Select Case tries
+            Case 1: ReverseExtrude swFeat
+            Case 2: ToggleDraftOutward swFeat
+            Case 3: ReverseExtrude swFeat
+        End Select
+        ok = CountersinkOK(x0, halfAng)
+    Loop
+    Check "countersink cone present at seed hole, narrowing to the hole", ok
+    Check "still a single solid body", BodyCount() = 1
+    LinkFeatureDim "Countersink_Seed", mm(CSK_DEPTH_MM), "CskDepth", """CSK_DEPTH"""
+    LinkFeatureDim "Countersink_Seed", halfAng, "CskHalfAngle", """COUNTERSINK_ANGLE"" / 2"
+End Sub
+
+' cone must exist between Y = T - CSK_DEPTH and Y = T, with its top radius = rTop.
+' The probe ray runs from the hole axis toward +Z (across the plate width) at
+' mid countersink depth: along X the relief channel would leave the ray in
+' empty space, along Z it meets the cone outside the channel.
+Private Function CountersinkOK(x0 As Double, halfAng As Double) As Boolean
+    Dim rTop As Double, xspan As Double
+    rTop = HOLE_DIAMETER_MM / 2 + CSK_DEPTH_MM * Tan(halfAng)
+    FaceTypeRay mm(x0), mm(THICKNESS_MM - CSK_DEPTH_MM / 2), 0, 0, 0, 1
+    LogMsg "   countersink probe: " & lastTypeStr & " x-span " & Format((lastBox(3) - lastBox(0)) * 1000, "0.000") & " mm, y " & Format(lastBox(1) * 1000, "0.00") & ".." & Format(lastBox(4) * 1000, "0.00") & " (expect CONE, x-span " & Format(2 * rTop, "0.000") & ", y " & Format(THICKNESS_MM - CSK_DEPTH_MM, "0.00") & ".." & Format(THICKNESS_MM, "0.00") & ")"
+    If lastTypeStr <> "CONE" Then Exit Function
+    ' The relief channel trims the cone near the top face, so the face's x-span
+    ' is smaller than the nominal top diameter for the correct (inward) cone and
+    ' larger than it for an outward-draft cone whose widest circle is at the
+    ' bottom (untrimmed).  The y-range confirms the cut runs from the top face
+    ' down to CSK_DEPTH.
+    xspan = (lastBox(3) - lastBox(0)) * 1000
+    CountersinkOK = (xspan > HOLE_DIAMETER_MM + 0.3) And (xspan < 2 * rTop + 0.02) _
+        And Abs(lastBox(4) - mm(THICKNESS_MM)) < 0.00001 _
+        And Abs(lastBox(1) - mm(THICKNESS_MM - CSK_DEPTH_MM)) < 0.00001
+End Function
+
+' ============================================================================
+' 7. HOLE PATTERN  (HOLE_COUNT instances at HOLE_SPACING along +X)
+' ============================================================================
+Private Sub BuildHolePattern()
+    Dim swFeat As Object, x0 As Double, xLast As Double, ok As Boolean, def As Object
+    LogMsg "-- Hole_Pattern"
+    x0 = -(HOLE_COUNT - 1) * HOLE_SPACING_MM / 2
+    xLast = -x0
+    swModel.ClearSelection2 True
+    swModelExt.SelectByID2 "Locking_Hole_Seed", "BODYFEATURE", 0, 0, 0, False, 4, Nothing, 0
+    swModelExt.SelectByID2 "Countersink_Seed", "BODYFEATURE", 0, 0, 0, True, 4, Nothing, 0
+    ' direction reference: the bottom long edge at z = +W/2 (parallel to X)
+    ok = swModelExt.SelectByRay(mm(30), -mm(30), mm(WIDTH_MM / 2), 0, 1, 0, RAY_R, swSelEDGES, True, 1, 0)
+    Check "pattern direction edge selected", ok
+    Set swFeat = swFeatMgr.FeatureLinearPattern3(HOLE_COUNT, mm(HOLE_SPACING_MM), 1, mm(HOLE_SPACING_MM), _
+        False, False, "NULL", "NULL", False, False)
+    If swFeat Is Nothing Then
+        LogMsg "   !! FeatureLinearPattern3 returned Nothing"
+        nChecksFailed = nChecksFailed + 1
+        Exit Sub
+    End If
+    swFeat.Name = "Hole_Pattern"
+    ok = HoleAt(xLast)
+    If Not ok Then
+        LogMsg "   pattern ran toward -X -> reversing direction 1"
+        Set def = swFeat.GetDefinition
+        def.AccessSelections swModel, Nothing
+        def.D1ReverseDirection = Not def.D1ReverseDirection
+        swFeat.ModifyDefinition def, swModel, Nothing
+        ok = HoleAt(xLast)
+    End If
+    Check "last patterned hole at x = " & xLast, ok
+    LinkFeatureDim "Hole_Pattern", mm(HOLE_SPACING_MM), "HoleSpacing", """HOLE_SPACING"""
+    LinkFeatureDim "Hole_Pattern", CDbl(HOLE_COUNT), "HoleCount", """HOLE_COUNT"""
+End Sub
+
+Private Function HoleAt(x As Double) As Boolean
+    FaceTypeRay mm(x), mm(THICKNESS_MM / 2), 0, 1, 0, 0
+    HoleAt = (lastTypeStr = "CYLINDER" And Abs((lastBox(3) - lastBox(0)) - mm(HOLE_DIAMETER_MM)) < 0.00001)
+End Function
+
+Private Function ConeAt(x As Double) As Boolean
+    FaceTypeRay mm(x), mm(THICKNESS_MM - CSK_DEPTH_MM / 2), 0, 0, 0, 1
+    ConeAt = (lastTypeStr = "CONE")
+End Function
+
+' ============================================================================
+' 8. ASTM F382 ROLLER SPLIT LINES
+'    Support rollers: lines at +/-SUPPORT_SPAN/2 (knife-edge supports on the
+'    bottom face).  Loading rollers: strips ROLLER_CONTACT wide at
+'    +/-LOAD_SPAN/2 (finite contact area on the top face).  The sketch is
+'    projected onto both faces.
+' ============================================================================
+Private Sub BuildF382SplitLines()
+    Dim xc(3) As Double, i As Long, half As Double, facesBefore As Long, facesAfter As Long
+    Dim swSketchFeat As Object, gv(3) As String, tag(3) As String, ok As Boolean
+    Dim vSegs As Variant, inner As Object, outer As Object
+    LogMsg "-- F382_Roller_Lines"
+    half = ROLLER_CONTACT_MM / 2
+    xc(0) = -SUPPORT_SPAN_MM / 2: gv(0) = """SUPPORT_SPAN"" / 2": tag(0) = "SupportL"
+    xc(1) = SUPPORT_SPAN_MM / 2:  gv(1) = """SUPPORT_SPAN"" / 2": tag(1) = "SupportR"
+    xc(2) = -LOAD_SPAN_MM / 2:    gv(2) = """LOAD_SPAN"" / 2":    tag(2) = "LoadL"
+    xc(3) = LOAD_SPAN_MM / 2:     gv(3) = """LOAD_SPAN"" / 2":    tag(3) = "LoadR"
+    facesBefore = BodyFaceCount()
+
+    swModel.ClearSelection2 True
+    swModelExt.SelectByID2 "Top Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+    swSketchMgr.InsertSketch True
+    Dim dd As Object, segLine As Object
+    ' support rollers: single lines at +/-SUPPORT_SPAN/2 (knife-edge supports; the split
+    ' edge is restrained in the FEA so that the section is free to rotate as on a roller)
+    For i = 0 To 1
+        Set segLine = swSketchMgr.CreateLine(mm(xc(i)), -mm(WIDTH_MM / 2 + 1), 0, mm(xc(i)), mm(WIDTH_MM / 2 + 1), 0)
+        swModel.ClearSelection2 True
+        segLine.Select4 False, Nothing
+        swModelExt.SelectByID2 "Point1@Origin", "EXTSKETCHPOINT", 0, 0, 0, True, 0, Nothing, 0
+        Set dd = swModel.AddHorizontalDimension2(mm(xc(i) / 2), -mm(WIDTH_MM / 2 + 4 + 3 * i), 0)
+        LinkSketchDim dd, tag(i) & "_Pos", gv(i)
+    Next i
+    ' loading rollers: ROLLER_CONTACT wide strips at +/-LOAD_SPAN/2 (finite contact area for the load)
+    For i = 2 To 3
+        vSegs = swSketchMgr.CreateCornerRectangle(mm(xc(i) - half), -mm(WIDTH_MM / 2 + 1), 0, mm(xc(i) + half), mm(WIDTH_MM / 2 + 1), 0)
+        GetVerticalLines vSegs, inner, outer
+        If inner Is Nothing Or outer Is Nothing Then
+            LogMsg "   !! could not identify the vertical lines of strip " & tag(i)
+            nChecksFailed = nChecksFailed + 1
+        Else
+            swModel.ClearSelection2 True
+            inner.Select4 False, Nothing
+            outer.Select4 True, Nothing
+            Set dd = swModel.AddHorizontalDimension2(mm(xc(i)), mm(WIDTH_MM / 2 + 4), 0)
+            LinkSketchDim dd, tag(i) & "_Width", """ROLLER_CONTACT"""
+            swModel.ClearSelection2 True
+            inner.Select4 False, Nothing
+            swModelExt.SelectByID2 "Point1@Origin", "EXTSKETCHPOINT", 0, 0, 0, True, 0, Nothing, 0
+            Set dd = swModel.AddHorizontalDimension2(mm(xc(i) / 2), -mm(WIDTH_MM / 2 + 4 + 3 * i), 0)
+            LinkSketchDim dd, tag(i) & "_Pos", gv(i) & " - ""ROLLER_CONTACT"" / 2"
+        End If
+    Next i
+    swModel.ClearSelection2 True
+    swSketchMgr.InsertSketch True
+    Set swSketchFeat = swModel.FeatureByPositionReverse(0)
+    swSketchFeat.Name = "F382_Roller_Sketch"
+
+    ' project the sketch onto the top and bottom faces (IModelDoc2::InsertSplitLineProject)
+    ok = TrySplitLine("F382_Roller_Sketch", 1, 2)
+    If BodyFaceCount() = facesBefore Then ok = TrySplitLine("F382_Roller_Sketch", 4, 1)
+    If BodyFaceCount() = facesBefore Then ok = TrySplitLine("F382_Roller_Sketch", 0, 0)
+    facesAfter = BodyFaceCount()
+    LogMsg "   faces before/after split: " & facesBefore & " / " & facesAfter
+    Check "split lines created roller contact strips", facesAfter > facesBefore
+    ' the bottom face is divided by the support lines (+/-50) and by the projected loading
+    ' strips (+/-10): the piece between the strips spans LOAD_SPAN - ROLLER_CONTACT, the
+    ' pieces between a strip and a support line span (SUPPORT_SPAN - LOAD_SPAN)/2 - ROLLER_CONTACT/2
+    FaceTypeRay 0, -mm(30), mm(4), 0, 1, 0
+    Check "bottom face centre piece between the loading strips (x-span " & Format((lastBox(3) - lastBox(0)) * 1000, "0.00") & " mm)", _
+        lastTypeStr = "PLANE" And Abs((lastBox(3) - lastBox(0)) - mm(LOAD_SPAN_MM - ROLLER_CONTACT_MM)) < 0.00001
+    FaceTypeRay -mm(30), -mm(30), mm(4), 0, 1, 0
+    Check "bottom face piece bounded by the support line at x = -50 (x-span " & Format((lastBox(3) - lastBox(0)) * 1000, "0.00") & " mm, x-min " & Format(lastBox(0) * 1000, "0.0") & ")", _
+        lastTypeStr = "PLANE" And Abs(lastBox(0) + mm(SUPPORT_SPAN_MM / 2)) < 0.00001
+    FaceTypeRay mm(LOAD_SPAN_MM / 2), mm(30), mm(4), 0, -1, 0
+    Check "load strip face on top at x = +10, z > 0 (x-span " & Format((lastBox(3) - lastBox(0)) * 1000, "0.00") & " mm)", _
+        lastTypeStr = "PLANE" And Abs((lastBox(3) - lastBox(0)) - mm(ROLLER_CONTACT_MM)) < 0.00001
+    FaceTypeRay -mm(LOAD_SPAN_MM / 2), mm(30), -mm(4), 0, -1, 0
+    Check "load strip face on top at x = -10, z < 0 (x-span " & Format((lastBox(3) - lastBox(0)) * 1000, "0.00") & " mm)", _
+        lastTypeStr = "PLANE" And Abs((lastBox(3) - lastBox(0)) - mm(ROLLER_CONTACT_MM)) < 0.00001
+    RenameLastFeature "Split Line1", "F382_Roller_Lines"
+End Sub
+
+' pick the two vertical (constant-x) lines of a corner rectangle; inner = closer to origin
+Private Sub GetVerticalLines(vSegs As Variant, inner As Object, outer As Object)
+    Dim i As Long, seg As Object, p1 As Object, p2 As Object, xa As Double, xb As Double
+    Set inner = Nothing: Set outer = Nothing
+    For i = LBound(vSegs) To UBound(vSegs)
+        Set seg = vSegs(i)
+        If seg.GetType = 0 And Not seg.ConstructionGeometry Then
+            Set p1 = seg.GetStartPoint2
+            Set p2 = seg.GetEndPoint2
+            If Abs(p2.x - p1.x) < 0.000000001 Then
+                If inner Is Nothing Then
+                    Set inner = seg: xa = p1.x
+                Else
+                    Set outer = seg: xb = p1.x
+                    If Abs(xb) < Abs(xa) Then
+                        Set outer = inner: Set inner = seg
+                    End If
+                End If
+            End If
+        End If
+    Next i
+End Sub
+
+Private Function TrySplitLine(sketchName As String, sketchMark As Long, faceMark As Long) As Boolean
+    swModel.ClearSelection2 True
+    swModelExt.SelectByID2 sketchName, "SKETCH", 0, 0, 0, False, sketchMark, Nothing, 0
+    ' the relief channel divides the top face in two (z < -1.5 and z > +1.5): select both halves and the bottom face
+    swModelExt.SelectByRay mm(20), mm(30), mm(4), 0, -1, 0, RAY_R, swSelFACES, True, faceMark, 0
+    swModelExt.SelectByRay mm(20), mm(30), -mm(4), 0, -1, 0, RAY_R, swSelFACES, True, faceMark, 0
+    swModelExt.SelectByRay mm(20), -mm(30), mm(4), 0, 1, 0, RAY_R, swSelFACES, True, faceMark, 0
+    LogMsg "   split line attempt (sketch mark " & sketchMark & ", face mark " & faceMark & "), selected " & swSelMgr.GetSelectedObjectCount2(-1)
+    swModel.InsertSplitLineProject False, False
+    swModel.ClearSelection2 True
+    TrySplitLine = True
+End Function
+
+' ============================================================================
+' 9. TORSION REFERENCE AXIS  (plate centroidal axis: mid-thickness plane
+'    intersected with the Front Plane).  A torque applied about this axis is
+'    a pure couple on the symmetric end faces.
+' ============================================================================
+Private Sub BuildTorsionAxis()
+    Dim swFeat As Object, swPlaneFeat As Object
+    LogMsg "-- Mid_Thickness_Plane / Plate_Axis_X"
+    swModel.ClearSelection2 True
+    swModelExt.SelectByID2 "Top Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+    Set swPlaneFeat = swFeatMgr.InsertRefPlane(swRefPlaneDistance, mm(THICKNESS_MM / 2), 0, 0, 0, 0)
+    swPlaneFeat.Name = "Mid_Thickness_Plane"
+    If PlaneOffsetY(swPlaneFeat) < 0 Then
+        swModel.ClearSelection2 True
+        swModelExt.SelectByID2 "Mid_Thickness_Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+        swModelExt.DeleteSelection2 swDelete_Absorbed
+        swModel.ClearSelection2 True
+        swModelExt.SelectByID2 "Top Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+        Set swPlaneFeat = swFeatMgr.InsertRefPlane(swRefPlaneDistance + swRefPlaneOptionFlip, mm(THICKNESS_MM / 2), 0, 0, 0, 0)
+        swPlaneFeat.Name = "Mid_Thickness_Plane"
+    End If
+    Check "Mid_Thickness_Plane at Y = T/2", Abs(PlaneOffsetY(swPlaneFeat) - mm(THICKNESS_MM / 2)) < 0.000001
+    LinkFeatureDim "Mid_Thickness_Plane", mm(THICKNESS_MM / 2), "MidPlaneOffset", """PLATE_THICKNESS"" / 2"
+    swModel.ClearSelection2 True
+    swModelExt.SelectByID2 "Mid_Thickness_Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+    swModelExt.SelectByID2 "Front Plane", "PLANE", 0, 0, 0, True, 0, Nothing, 0
+    swModel.InsertAxis2 True
+    swModel.ClearSelection2 True
+    Set swFeat = swModel.FeatureByPositionReverse(0)
+    LogMsg "   created feature '" & swFeat.Name & "' of type " & swFeat.GetTypeName2
+    Check "axis feature created", swFeat.GetTypeName2 = "RefAxis"
+    swFeat.Name = "Plate_Axis_X"
+End Sub
+
+' ============================================================================
+' 10. MATERIAL
+'     A project material database with the exact specification values is
+'     written next to the part; SOLIDWORKS only resolves databases that are
+'     listed under Tools > Options > File Locations > Material Databases, so
+'     the output folder is appended to that list for the duration of the
+'     assignment and the original list is restored afterwards.  If the custom
+'     database is still rejected, the built-in Ti-6Al-4V library entry is
+'     applied and the substitution is logged (the FEA macro sets the exact
+'     specification properties on the study material in either case).
+' ============================================================================
+Private Sub ApplyMaterial()
+    Dim db As String, f As Integer, gxy As Double, got As String, origLocs As String
+    LogMsg "-- material"
+    gxy = 114000000000# / (2 * (1 + 0.34))
+    f = FreeFile
+    Open OUT_DIR & MAT_DB For Output As #f
+    Print #f, "<?xml version=""1.0"" encoding=""utf-8"" standalone=""no""?>"
+    Print #f, "<mstns:materials xmlns:mstns=""http://www.solidworks.com/sldmaterials"" xmlns:msdata=""urn:schemas-microsoft-com:xml-msdata"" xmlns:xsi=""http://www.w3.org/2001/XMLSchema-instance"" xmlns:sldcolorswatch=""http://www.solidworks.com/sldcolorswatch"" version=""2008.03"">"
+    Print #f, "  <curves id=""curve0"">"
+    Print #f, "    <point x=""1.0"" y=""1.0""/>"
+    Print #f, "    <point x=""2.0"" y=""1.0""/>"
+    Print #f, "    <point x=""3.0"" y=""1.0""/>"
+    Print #f, "  </curves>"
+    Print #f, "  <classification name=""Project Titanium"">"
+    Print #f, "    <material name=""" & MAT_NAME & """ description=""Ti-6Al-4V (Grade 5) per project specification: E = 114 GPa, yield = 880 MPa, shear yield = 550 MPa, Poisson 0.34, density 4430 kg/m^3. Sources: ASTM B265, ASM Handbook Vol. 2."">"
+    Print #f, "      <shaders>"
+    Print #f, "        <pwshader2 name=""satin finish titanium"" isNewShader=""1"" path=""\metal\titanium\satin finish titanium.p2m""/>"
+    Print #f, "        <cgshader2 name=""defaultplastic"" ignorescolor=""false""/>"
+    Print #f, "      </shaders>"
+    Print #f, "      <swatchcolor RGB=""b2b2b2"">"
+    Print #f, "        <sldcolorswatch:Optical Ambient=""1.00000"" Transparency=""0.00000"" Diffuse=""1.00000"" Specularity=""1.00000"" Shininess=""0.200000"" Emission=""0.300000""/>"
+    Print #f, "      </swatchcolor>"
+    Print #f, "      <xhatch name=""ISO (steel)"" angle=""0.0"" scale=""1.0""/>"
+    Print #f, "      <physicalproperties>"
+    Print #f, "        <EX displayname=""Elastic modulus"" value=""0.114E+12""/>"
+    Print #f, "        <NUXY displayname=""Poisson's ratio"" value=""0.34""/>"
+    Print #f, "        <GXY displayname=""Shear modulus"" value=""" & Format(gxy, "0") & """/>"
+    Print #f, "        <DENS displayname=""Density"" value=""4430""/>"
+    Print #f, "        <KX displayname=""Thermal conductivity"" value=""6.7""/>"
+    Print #f, "        <C displayname=""Specific heat"" value=""526""/>"
+    Print #f, "        <SIGXT displayname=""Tensile strength"" value=""0.95E+09""/>"
+    Print #f, "        <SIGYLD displayname=""Yield strength"" value=""0.88E+09""/>"
+    Print #f, "      </physicalproperties>"
+    Print #f, "    </material>"
+    Print #f, "  </classification>"
+    Print #f, "  <classification name=""Project Bone"">"
+    Print #f, "    <material name=""Cortical Bone (generic, transversely isotropic simplified)"" description=""Generic human cortical bone, isotropic simplification: E = 17 GPa, Poisson 0.30, density 1900 kg/m^3, ultimate tensile strength 130 MPa (Reilly and Burstein 1975; Bayraktar et al. 2004)."">"
+    Print #f, "      <shaders>"
+    Print #f, "        <pwshader2 name=""matte beige"" isNewShader=""1"" path=""\plastic\matte\matte beige.p2m""/>"
+    Print #f, "        <cgshader2 name=""defaultplastic"" ignorescolor=""false""/>"
+    Print #f, "      </shaders>"
+    Print #f, "      <swatchcolor RGB=""e8d9b5"">"
+    Print #f, "        <sldcolorswatch:Optical Ambient=""1.00000"" Transparency=""0.00000"" Diffuse=""1.00000"" Specularity=""0.30000"" Shininess=""0.100000"" Emission=""0.000000""/>"
+    Print #f, "      </swatchcolor>"
+    Print #f, "      <xhatch name=""ANSI32 (Steel)"" angle=""0.0"" scale=""1.0""/>"
+    Print #f, "      <physicalproperties>"
+    Print #f, "        <EX displayname=""Elastic modulus"" value=""0.17E+11""/>"
+    Print #f, "        <NUXY displayname=""Poisson's ratio"" value=""0.30""/>"
+    Print #f, "        <GXY displayname=""Shear modulus"" value=""0.6538E+10""/>"
+    Print #f, "        <DENS displayname=""Density"" value=""1900""/>"
+    Print #f, "        <KX displayname=""Thermal conductivity"" value=""0.4""/>"
+    Print #f, "        <C displayname=""Specific heat"" value=""1300""/>"
+    Print #f, "        <SIGXT displayname=""Tensile strength"" value=""0.13E+09""/>"
+    Print #f, "        <SIGYLD displayname=""Yield strength"" value=""0.115E+09""/>"
+    Print #f, "      </physicalproperties>"
+    Print #f, "    </material>"
+    Print #f, "  </classification>"
+    Print #f, "</mstns:materials>"
+    Close #f
+    LogMsg "   wrote " & OUT_DIR & MAT_DB
+    ' SOLIDWORKS resolves material properties lazily and only from database
+    ' files listed under Tools > Options > File Locations > Material Databases.
+    ' The project folder is added to that list, the material is assigned and
+    ' resolved (mass properties computed, which embeds the properties in the
+    ' part), and the user's original list is restored.
+    Dim mp As Object
+    origLocs = swApp.GetUserPreferenceStringValue(swFileLocationsMaterialDatabases)
+    If InStr(1, origLocs, Left(OUT_DIR, Len(OUT_DIR) - 1), vbTextCompare) = 0 Then
+        swApp.SetUserPreferenceStringValue swFileLocationsMaterialDatabases, origLocs & ";" & Left(OUT_DIR, Len(OUT_DIR) - 1)
+    End If
+    swModel.SetMaterialPropertyName2 "", OUT_DIR & MAT_DB, MAT_NAME
+    got = swModel.GetMaterialPropertyName2("", db)
+    swModel.ForceRebuild3 False
+    Set mp = swModelExt.CreateMassProperty
+    LogMsg "   material resolved: density " & Format(mp.Density, "0") & " kg/m^3"
+    origMatLocs = origLocs      ' restored by main after the part is saved
+    If got <> MAT_NAME Then
+        LogMsg "   custom material database not accepted by SOLIDWORKS -> applying library material '" & SW_MAT_NAME & "'"
+        swModel.SetMaterialPropertyName2 "", SW_MAT_DB, SW_MAT_NAME
+        got = swModel.GetMaterialPropertyName2("", db)
+    End If
+    LogMsg "   part material = '" & got & "'  from  " & db
+    Check "a titanium material is applied", InStr(got, "Ti-6Al-4V") > 0
+End Sub
+
+' ============================================================================
+' 11. VERIFICATION  (volume, mass, face probes at every hole)
+' ============================================================================
+Private Sub VerifyGeometry()
+    Dim mp As Object, vol As Double, mass As Double, i As Long, x As Double, nHole As Long, nCone As Long
+    Dim vExp As Double, segArea As Double, R As Double, theta As Double, rho As Double
+    LogMsg "-- verification"
+    swModel.ForceRebuild3 False
+    Set mp = swModelExt.CreateMassProperty
+    vol = mp.Volume * 1000000000#          ' m^3 -> mm^3
+    mass = mp.Mass * 1000#                  ' kg -> g
+    rho = mp.Density
+    ' analytical volume estimate (holes lose the channel overlap; countersinks ~6.9 mm^3 each)
+    R = CHANNEL_WIDTH_MM ^ 2 / (8 * CHANNEL_DEPTH_MM) + CHANNEL_DEPTH_MM / 2
+    theta = 2 * Atn((CHANNEL_WIDTH_MM / 2) / Sqr(R ^ 2 - (CHANNEL_WIDTH_MM / 2) ^ 2))
+    segArea = R ^ 2 / 2 * (theta - Sin(theta))
+    vExp = LENGTH_MM * WIDTH_MM * THICKNESS_MM _
+         - 4 * 0.5 * END_CHAMFER_MM ^ 2 * WIDTH_MM _
+         - segArea * LENGTH_MM _
+         - HOLE_COUNT * (PI * (HOLE_DIAMETER_MM / 2) ^ 2 * THICKNESS_MM - segArea * HOLE_DIAMETER_MM) _
+         - HOLE_COUNT * 6.9
+    LogMsg "   volume = " & Format(vol, "0.0") & " mm^3   (analytical estimate " & Format(vExp, "0") & " mm^3)"
+    LogMsg "   mass   = " & Format(mass, "0.00") & " g   (density " & Format(rho, "0") & " kg/m^3)"
+    Check "volume within 3% of analytical estimate", Abs(vol - vExp) / vExp < 0.03
+    Check "density is titanium (4400-4450 kg/m^3)", rho > 4400 And rho < 4450
+    Check "single solid body", BodyCount() = 1
+    nHole = 0: nCone = 0
+    For i = 0 To HOLE_COUNT - 1
+        x = -(HOLE_COUNT - 1) * HOLE_SPACING_MM / 2 + i * HOLE_SPACING_MM
+        If HoleAt(x) Then nHole = nHole + 1
+        If ConeAt(x) Then nCone = nCone + 1
+    Next i
+    LogMsg "   holes found = " & nHole & " / " & HOLE_COUNT & "   countersinks found = " & nCone & " / " & HOLE_COUNT
+    Check "all holes present", nHole = HOLE_COUNT
+    Check "all countersinks present", nCone = HOLE_COUNT
+    LogMsg "   equations: " & swEqnMgr.GetCount & "   faces: " & BodyFaceCount() & "   features: " & swFeatMgr.GetFeatureCount(True)
+End Sub
+
+' ============================================================================
+' 12. SAVE
+' ============================================================================
+Private Sub SavePart()
+    Dim errs As Long, warns As Long, ok As Boolean
+    swModel.ClearSelection2 True
+    swModel.ShowNamedView2 "*Isometric", 7
+    swModel.ViewZoomtofit2
+    ok = swModelExt.SaveAs3(OUT_DIR & PART_FILE, swSaveAsCurrentVersion, swSaveAsOptions_Silent, Nothing, Nothing, errs, warns)
+    LogMsg "-- saved " & OUT_DIR & PART_FILE & "  ok=" & ok & "  errors=" & errs & "  warnings=" & warns
+    Check "part saved", ok
+    ' documentation images (reference geometry hidden, fixed pixel size)
+    swModelExt.SetUserPreferenceToggle swViewDisplayHideAllTypes, 0, True
+    swModel.ShowNamedView2 "*Isometric", 7
+    swModel.ViewZoomtofit2
+    ok = swModel.SaveBMP(OUT_DIR & "plate_iso.bmp", 1600, 700)
+    swModel.ShowNamedView2 "*Top", 5
+    swModel.ViewZoomtofit2
+    ok = swModel.SaveBMP(OUT_DIR & "plate_top.bmp", 1600, 300)
+    swModel.ShowNamedView2 "*Isometric", 7
+    ' close-up of the first three holes: zoom to the seed countersink, then step back
+    swModel.ClearSelection2 True
+    swModelExt.SelectByRay -mm((HOLE_COUNT - 1) * HOLE_SPACING_MM / 2 - HOLE_SPACING_MM), mm(THICKNESS_MM - CSK_DEPTH_MM / 2), 0, 0, 0, 1, RAY_R, swSelFACES, False, 0, 0
+    swModel.ViewZoomToSelection
+    swModel.ClearSelection2 True
+    swModel.ViewZoomOut
+    swModel.ViewZoomOut
+    swModel.ViewZoomOut
+    swModel.GraphicsRedraw2
+    ok = swModel.SaveBMP(OUT_DIR & "plate_hole_detail.bmp", 1000, 700)
+    swModel.ShowNamedView2 "*Isometric", 7
+    swModel.ViewZoomtofit2
+    swModelExt.SetUserPreferenceToggle swViewDisplayHideAllTypes, 0, False
+    LogMsg "   wrote plate_iso.bmp, plate_top.bmp, plate_hole_detail.bmp"
+End Sub
+
+' ============================================================================
+' helpers
+' ============================================================================
+Private Function mm(ByVal v As Double) As Double
+    mm = v / 1000#
+End Function
+
+Private Sub OpenLog()
+    Dim f As Integer
+    f = FreeFile
+    Open OUT_DIR & LOG_FILE For Output As #f     ' truncate
+    Close #f
+End Sub
+
+Private Sub CloseLog()
+End Sub
+
+Private Sub LogMsg(msg As String)
+    ' one open/append/close per line so that the log survives an abnormal termination
+    Dim f As Integer
+    f = FreeFile
+    Open OUT_DIR & LOG_FILE For Append As #f
+    Print #f, Format(Now, "hh:nn:ss") & "  " & msg
+    Close #f
+End Sub
+
+Private Sub Check(what As String, passed As Boolean)
+    If passed Then
+        LogMsg "   [PASS] " & what
+    Else
+        LogMsg "   [FAIL] " & what
+        nChecksFailed = nChecksFailed + 1
+    End If
+End Sub
+
+Private Function SelEdgeRay(ox As Double, oy As Double, oz As Double, dx As Double, dy As Double, dz As Double, append As Boolean) As Boolean
+    SelEdgeRay = swModelExt.SelectByRay(ox, oy, oz, dx, dy, dz, RAY_R, swSelEDGES, append, 0, 0)
+End Function
+
+' Type of the first face hit by a ray (PLANE / CYLINDER / CONE / OTHER / NONE);
+' its bounding box (m) is left in lastBox: (xmin, ymin, zmin, xmax, ymax, zmax)
+Private Function FaceTypeRay(ox As Double, oy As Double, oz As Double, dx As Double, dy As Double, dz As Double) As String
+    Dim swFace As Object, swSurf As Object
+    swModel.ClearSelection2 True
+    lastTypeStr = "NONE"
+    lastBox = Array(0#, 0#, 0#, 0#, 0#, 0#)
+    If swModelExt.SelectByRay(ox, oy, oz, dx, dy, dz, RAY_R, swSelFACES, False, 0, 0) Then
+        Set swFace = swSelMgr.GetSelectedObject6(1, -1)
+        Set swSurf = swFace.GetSurface
+        If swSurf.IsPlane Then
+            lastTypeStr = "PLANE"
+        ElseIf swSurf.IsCylinder Then
+            lastTypeStr = "CYLINDER"
+        ElseIf swSurf.IsCone Then
+            lastTypeStr = "CONE"
+        Else
+            lastTypeStr = "OTHER"
+        End If
+        lastBox = swFace.GetBox
+    End If
+    swModel.ClearSelection2 True
+    FaceTypeRay = lastTypeStr
+End Function
+
+Private Function BodyFaceCount() As Long
+    Dim vBodies As Variant, swBody As Object
+    vBodies = swModel.GetBodies2(swSolidBody, True)
+    If IsEmpty(vBodies) Then Exit Function
+    Set swBody = vBodies(0)
+    BodyFaceCount = swBody.GetFaceCount
+End Function
+
+Private Function BodyCount() As Long
+    Dim vBodies As Variant
+    vBodies = swModel.GetBodies2(swSolidBody, True)
+    If IsEmpty(vBodies) Then Exit Function
+    BodyCount = UBound(vBodies) - LBound(vBodies) + 1
+End Function
+
+' Y offset of a reference plane feature (from its transform)
+Private Function PlaneOffsetY(swPlaneFeat As Object) As Double
+    Dim swRefPlane As Object, xf As Object, v As Variant
+    Set swRefPlane = swPlaneFeat.GetSpecificFeature2
+    Set xf = swRefPlane.Transform
+    v = xf.ArrayData
+    PlaneOffsetY = v(10)
+End Function
+
+Private Sub ReverseExtrude(swFeat As Object)
+    Dim def As Object
+    Set def = swFeat.GetDefinition
+    def.AccessSelections swModel, Nothing
+    def.ReverseDirection = Not def.ReverseDirection
+    swFeat.ModifyDefinition def, swModel, Nothing
+End Sub
+
+Private Sub ToggleDraftOutward(swFeat As Object)
+    Dim def As Object
+    Set def = swFeat.GetDefinition
+    def.AccessSelections swModel, Nothing
+    def.SetDraftOutward True, Not def.GetDraftOutward(True)
+    swFeat.ModifyDefinition def, swModel, Nothing
+End Sub
+
+Private Sub RenameLastFeature(expectedName As String, newName As String)
+    Dim swFeat As Object
+    Set swFeat = swModel.FeatureByName(expectedName)
+    If swFeat Is Nothing Then
+        Set swFeat = swModel.FeatureByPositionReverse(0)
+        If swFeat.GetTypeName2 = "ProfileFeature" Or swFeat.GetTypeName2 = "SplitLine" Then swFeat.Name = newName
+    Else
+        swFeat.Name = newName
+    End If
+End Sub
+
+' Rename the dimension behind a display dimension and link it to an equation
+Private Sub LinkSketchDim(dd As Object, newName As String, rhs As String)
+    Dim d As Object, full As String, parts() As String, featName As String
+    If dd Is Nothing Then
+        LogMsg "   !! dimension not created for " & newName
+        nChecksFailed = nChecksFailed + 1
+        Exit Sub
+    End If
+    Set d = dd.GetDimension2(0)
+    full = d.FullName
+    parts = Split(full, "@")
+    featName = parts(1)
+    d.Name = newName
+    AddEqn """" & newName & "@" & featName & """ = " & rhs
+End Sub
+
+' Find the feature dimension whose SI value matches, rename it and link it
+Private Sub LinkFeatureDim(featName As String, expectedSI As Double, newName As String, rhs As String)
+    Dim swFeat As Object, dd As Object, d As Object, found As Boolean, tol As Double
+    Set swFeat = swModel.FeatureByName(featName)
+    If swFeat Is Nothing Then
+        LogMsg "   !! feature " & featName & " not found for dimension link"
+        nChecksFailed = nChecksFailed + 1
+        Exit Sub
+    End If
+    tol = Abs(expectedSI) * 0.001 + 0.000000001
+    Set dd = swFeat.GetFirstDisplayDimension
+    Do While Not dd Is Nothing
+        Set d = dd.GetDimension2(0)
+        If Abs(d.SystemValue - expectedSI) < tol And Not found Then
+            d.Name = newName
+            AddEqn """" & newName & "@" & featName & """ = " & rhs
+            found = True
+        End If
+        Set dd = swFeat.GetNextDisplayDimension(dd)
+    Loop
+    If Not found Then
+        LogMsg "   !! no dimension with value " & expectedSI & " found on " & featName
+        nChecksFailed = nChecksFailed + 1
+    End If
+End Sub
+
+' Dimension a centre rectangle: one horizontal line (length) and one vertical line (width)
+Private Sub LinkRectangleDims(vSegs As Variant, hName As String, hRhs As String, vName As String, vRhs As String)
+    Dim i As Long, seg As Object, p1 As Object, p2 As Object, dd As Object
+    Dim doneH As Boolean, doneV As Boolean, dx As Double, dy As Double
+    For i = LBound(vSegs) To UBound(vSegs)
+        Set seg = vSegs(i)
+        If seg.GetType = 0 And Not seg.ConstructionGeometry Then
+            Set p1 = seg.GetStartPoint2
+            Set p2 = seg.GetEndPoint2
+            dx = Abs(p2.x - p1.x): dy = Abs(p2.y - p1.y)
+            If dy < 0.000000001 And Not doneH Then
+                swModel.ClearSelection2 True
+                seg.Select4 False, Nothing
+                Set dd = swModel.AddDimension2((p1.x + p2.x) / 2, p1.y + 0.006 * Sgn(p1.y + 0.0000001), 0)
+                LinkSketchDim dd, hName, hRhs
+                doneH = True
+            ElseIf dx < 0.000000001 And Not doneV Then
+                swModel.ClearSelection2 True
+                seg.Select4 False, Nothing
+                Set dd = swModel.AddDimension2(p1.x + 0.006 * Sgn(p1.x + 0.0000001), (p1.y + p2.y) / 2, 0)
+                LinkSketchDim dd, vName, vRhs
+                doneV = True
+            End If
+        End If
+    Next i
+    swModel.ClearSelection2 True
+    Check "rectangle length and width dimensioned", doneH And doneV
+End Sub

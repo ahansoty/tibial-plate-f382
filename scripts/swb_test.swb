@@ -1,0 +1,8 @@
+' swb_test.swb - probe whether SOLIDWORKS runs text-format VBA macros
+Dim swApp As Object
+Sub main()
+    Set swApp = Application.SldWorks
+    Open "C:\Users\ahans\tibial-plate-f382\scripts\_swb_test.txt" For Output As #1
+    Print #1, "hello from swb, SW rev " & swApp.RevisionNumber
+    Close #1
+End Sub

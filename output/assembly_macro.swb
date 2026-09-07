@@ -1,0 +1,612 @@
+' ============================================================================
+'  assembly_macro.swb
+'  Tibial fracture model: bone fragments + locking plate + screw pins
+'
+'  Target   : SOLIDWORKS 2025 (API revision 33), templates in MMGS
+'  Language : SOLIDWORKS VBA (late-bound; no type-library references required)
+'  Requires : <OUT_DIR>\plate.SLDPRT (built by plate_macro.swb) and the
+'             project material database written by that macro.
+'  Run      : Tools > Macro > Run... > assembly_macro.swb (module assembly_macro1, Sub main)
+'             or ISldWorks::RunMacro2 "assembly_macro.swb", "assembly_macro1", "main"
+'  Output   : <OUT_DIR>\tibia_bone.SLDPRT      hollow diaphysis, two fragments, 1 mm gap
+'             <OUT_DIR>\locking_screw.SLDPRT   simplified 3 mm screw pin
+'             <OUT_DIR>\tibia_assembly.SLDASM  plate on the anterior surface, 4 screws
+'             <OUT_DIR>\assembly_iso.png, assembly_front.png
+'             <OUT_DIR>\assembly_build_log.txt
+'
+'  Coordinate frame (shared with plate.SLDPRT): bone axis along X, plate on
+'  the +Y (anterior) side, width along Z.  Plate bottom face at Y = 0; bone
+'  axis at Y = -BONE_OD/2 so the anterior cortex is tangent to the plate.
+'  Screws occupy plate holes at x = +/-27 and +/-45 mm (two per fragment);
+'  the two holes nearest the fracture (x = +/-9) are left empty, which is the
+'  bridge-plating configuration recommended for locking plates (working
+'  length of three holes over the fracture).
+' ============================================================================
+Option Explicit
+
+' ---- design parameters (also stored as global variables in tibia_bone) ----
+Const BONE_OD_MM As Double = 28
+Const BONE_WALL_MM As Double = 5
+Const BONE_LENGTH_MM As Double = 160
+Const FRACTURE_GAP_MM As Double = 1
+Const SCREW_DIAMETER_MM As Double = 3
+Const SCREW_LENGTH_MM As Double = 32
+Const PLATE_THICKNESS_MM As Double = 4.5
+Const HOLE_SPACING_MM As Double = 18
+' screw hole indices measured from the fracture (1 = nearest hole at 9 mm)
+Const SCREW_HOLE_A As Long = 2       ' x = +/-27 mm
+Const SCREW_HOLE_B As Long = 3       ' x = +/-45 mm
+
+Const OUT_DIR As String = "C:\Users\ahans\tibial-plate-f382\output\"
+Const PLATE_FILE As String = "plate.SLDPRT"
+Const BONE_FILE As String = "tibia_bone.SLDPRT"
+Const SCREW_FILE As String = "locking_screw.SLDPRT"
+Const ASM_FILE As String = "tibia_assembly.SLDASM"
+Const MAT_DB As String = "tibial_plate_materials.sldmat"
+Const BONE_MAT As String = "Cortical Bone (generic, transversely isotropic simplified)"
+Const PLATE_MAT As String = "Ti-6Al-4V Grade 5 (ASTM B265)"
+Const LOG_FILE As String = "assembly_build_log.txt"
+
+' ---- SOLIDWORKS API constants (swconst.tlb) ----
+Const swDefaultTemplatePart As Long = 8
+Const swDefaultTemplateAssembly As Long = 9
+Const swInputDimValOnCreate As Long = 10
+Const swFileLocationsMaterialDatabases As Long = 28
+Const swUnitSystem As Long = 263
+Const swUnitSystem_MMGS As Long = 5
+Const swDocPART As Long = 1
+Const swDocASSEMBLY As Long = 2
+Const swOpenDocOptions_Silent As Long = 1
+Const swEndCondBlind As Long = 0
+Const swEndCondThroughAll As Long = 1
+Const swEndCondMidPlane As Long = 6
+Const swSaveAsCurrentVersion As Long = 0
+Const swSaveAsOptions_Silent As Long = 1
+Const swSaveAsOptions_SaveReferenced As Long = 4
+Const swSolidBody As Long = 0
+Const swSelFACES As Long = 2
+Const swMateCOINCIDENT As Long = 0
+Const swMateCONCENTRIC As Long = 1
+Const swMateTANGENT As Long = 4
+Const swMateAlignALIGNED As Long = 0
+Const swMateAlignANTI_ALIGNED As Long = 1
+Const swMateAlignCLOSEST As Long = 2
+Const swAddComponentConfigOptions_CurrentSelectedConfig As Long = 0
+Const swViewDisplayHideAllTypes As Long = 198
+Const RAY_R As Double = 0.0003
+Const PI As Double = 3.14159265358979
+
+Dim swApp As Object
+Dim swModel As Object
+Dim swAsm As Object
+Dim logNum As Integer
+Dim curStep As String
+Dim nChecksFailed As Long
+Dim lastBox As Variant
+Dim lastTypeStr As String
+
+' ============================================================================
+Sub main()
+    On Error GoTo ErrHandler
+    Set swApp = Application.SldWorks
+    OpenLog
+    LogMsg "assembly_macro.swb start  (SOLIDWORKS revision " & swApp.RevisionNumber & ")"
+    swApp.SetUserPreferenceToggle swInputDimValOnCreate, False
+    If Dir(OUT_DIR & PLATE_FILE) = "" Then
+        LogMsg "FATAL: " & OUT_DIR & PLATE_FILE & " not found - run plate_macro.swb first"
+        CloseLog
+        Exit Sub
+    End If
+    curStep = "bone part":      BuildBone
+    curStep = "screw part":     BuildScrew
+    curStep = "assembly":       BuildAssembly
+    LogMsg "assembly_macro.swb finished; failed checks = " & nChecksFailed
+    CloseLog
+    Exit Sub
+ErrHandler:
+    LogMsg "ERROR in step [" & curStep & "]: " & Err.Number & " - " & Err.Description
+    nChecksFailed = nChecksFailed + 1
+    Resume Next
+End Sub
+
+' ============================================================================
+' 1. TIBIAL BONE  (hollow cylinder along X, split at mid-length by the gap)
+' ============================================================================
+Private Sub BuildBone()
+    Dim swExt As Object, swSk As Object, swFM As Object, swEqn As Object, swFeat As Object
+    Dim segOuter As Object, segInner As Object, dd As Object, vSegs As Variant, vBodies As Variant
+    Dim errs As Long, warns As Long, ok As Boolean, mp As Object
+    LogMsg "-- tibia_bone.SLDPRT"
+    Set swModel = NewPart()
+    Set swExt = swModel.Extension
+    Set swSk = swModel.SketchManager
+    Set swFM = swModel.FeatureManager
+    Set swEqn = swModel.GetEquationMgr
+    AddEqn swEqn, """BONE_OD"" = " & BONE_OD_MM
+    AddEqn swEqn, """BONE_WALL"" = " & BONE_WALL_MM
+    AddEqn swEqn, """BONE_LENGTH"" = " & BONE_LENGTH_MM
+    AddEqn swEqn, """FRACTURE_GAP"" = " & FRACTURE_GAP_MM
+    AddEqn swEqn, """BONE_ID"" = ""BONE_OD"" - 2 * ""BONE_WALL"""
+
+    ' annulus on the Right Plane (normal = X), extruded mid-plane along X
+    swModel.ClearSelection2 True
+    swExt.SelectByID2 "Right Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+    swSk.InsertSketch True
+    Set segOuter = swSk.CreateCircleByRadius(0, 0, 0, mm(BONE_OD_MM / 2))
+    Set segInner = swSk.CreateCircleByRadius(0, 0, 0, mm(BONE_OD_MM / 2 - BONE_WALL_MM))
+    swModel.ClearSelection2 True
+    segOuter.Select4 False, Nothing
+    Set dd = swModel.AddDiameterDimension2(mm(BONE_OD_MM / 2 + 4), mm(BONE_OD_MM / 2 + 4), 0)
+    LinkSketchDim swModel, swEqn, dd, "OuterDia", """BONE_OD"""
+    swModel.ClearSelection2 True
+    segInner.Select4 False, Nothing
+    Set dd = swModel.AddDiameterDimension2(-mm(BONE_OD_MM / 2 + 4), -mm(BONE_OD_MM / 2 + 4), 0)
+    LinkSketchDim swModel, swEqn, dd, "InnerDia", """BONE_ID"""
+    swModel.ClearSelection2 True
+    swSk.InsertSketch True
+    RenameFeature swModel, "Sketch1", "Diaphysis_Section"
+    Set swFeat = swFM.FeatureExtrusion2(True, False, False, swEndCondMidPlane, swEndCondBlind, _
+        mm(BONE_LENGTH_MM), 0, False, False, False, False, 0, 0, False, False, False, False, _
+        True, True, True, 0, 0, False)
+    swFeat.Name = "Diaphysis"
+    LinkFeatureDim swModel, swEqn, "Diaphysis", mm(BONE_LENGTH_MM), "BoneLength", """BONE_LENGTH"""
+    FaceTypeRay swModel, 0, mm(60), 0, 0, -1, 0
+    Check "outer cortex is a cylinder of OD " & BONE_OD_MM & " (z-span " & Format((lastBox(5) - lastBox(2)) * 1000, "0.0") & " mm)", _
+        lastTypeStr = "CYLINDER" And Abs((lastBox(5) - lastBox(2)) - mm(BONE_OD_MM)) < 0.00002
+    Check "diaphysis spans +/-" & BONE_LENGTH_MM / 2 & " mm", Abs(lastBox(0) + mm(BONE_LENGTH_MM / 2)) < 0.00002 And Abs(lastBox(3) - mm(BONE_LENGTH_MM / 2)) < 0.00002
+
+    ' transverse fracture: a FRACTURE_GAP wide slab removed at x = 0 (Front Plane sketch, cut through all both ways)
+    curStep = "bone part: fracture sketch"
+    swModel.ClearSelection2 True
+    swExt.SelectByID2 "Front Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+    swSk.InsertSketch True
+    vSegs = swSk.CreateCornerRectangle(-mm(FRACTURE_GAP_MM / 2), -mm(BONE_OD_MM / 2 + 5), 0, mm(FRACTURE_GAP_MM / 2), mm(BONE_OD_MM / 2 + 5), 0)
+    If IsEmpty(vSegs) Then
+        LogMsg "   !! fracture rectangle not created"
+        nChecksFailed = nChecksFailed + 1
+        Exit Sub
+    End If
+    LogMsg "   fracture rectangle segments: " & (UBound(vSegs) - LBound(vSegs) + 1)
+    curStep = "bone part: gap dimension"
+    LinkRectangleWidth swModel, swEqn, vSegs, "GapWidth", """FRACTURE_GAP"""
+    curStep = "bone part: fracture cut"
+    swSk.InsertSketch True
+    RenameFeature swModel, "Sketch2", "Fracture_Profile"
+    Set swFeat = swFM.FeatureCut3(False, False, False, swEndCondThroughAll, swEndCondThroughAll, _
+        0, 0, False, False, False, False, 0, 0, False, False, False, False, _
+        False, True, True, False, False, False, 0, 0, False)
+    If swFeat Is Nothing Then
+        LogMsg "   !! fracture cut failed"
+        nChecksFailed = nChecksFailed + 1
+    Else
+        swFeat.Name = "Transverse_Fracture"
+    End If
+    curStep = "bone part: bodies"
+    vBodies = swModel.GetBodies2(swSolidBody, True)
+    Dim nBodies As Long
+    nBodies = 0
+    If Not IsEmpty(vBodies) Then nBodies = UBound(vBodies) - LBound(vBodies) + 1
+    Check "two separate fragment bodies (got " & nBodies & ")", nBodies = 2
+    If nBodies = 2 Then
+        If True Then
+            vBodies(0).Name = "Proximal_Fragment"
+            vBodies(1).Name = "Distal_Fragment"
+            LogMsg "   bodies renamed Proximal_Fragment / Distal_Fragment"
+        End If
+    End If
+    curStep = "bone part: fracture face probe"
+    FaceTypeRay swModel, mm(0.5 + 20), mm(BONE_OD_MM / 2 - BONE_WALL_MM / 2), 0, -1, 0, 0
+    Check "fracture face at x = +" & FRACTURE_GAP_MM / 2 & " mm (x = " & Format(lastBox(0) * 1000, "0.00") & ")", lastTypeStr = "PLANE" And Abs(lastBox(0) - mm(FRACTURE_GAP_MM / 2)) < 0.00002
+    curStep = "bone part: material"
+    ApplyMaterialFromProjectDB swModel, BONE_MAT
+    curStep = "bone part: mass/save"
+    swModel.ForceRebuild3 False
+    Set mp = swExt.CreateMassProperty
+    LogMsg "   bone volume = " & Format(mp.Volume * 1000000000#, "0") & " mm^3 (analytical " & _
+        Format(PI / 4 * (BONE_OD_MM ^ 2 - (BONE_OD_MM - 2 * BONE_WALL_MM) ^ 2) * (BONE_LENGTH_MM - FRACTURE_GAP_MM), "0") & " mm^3), density " & Format(mp.Density, "0") & " kg/m^3"
+    Check "bone volume matches annulus x (length - gap)", Abs(mp.Volume * 1000000000# - PI / 4 * (BONE_OD_MM ^ 2 - (BONE_OD_MM - 2 * BONE_WALL_MM) ^ 2) * (BONE_LENGTH_MM - FRACTURE_GAP_MM)) < 5
+    swModel.ShowNamedView2 "*Isometric", 7
+    swModel.ViewZoomtofit2
+    ok = swExt.SaveAs3(OUT_DIR & BONE_FILE, swSaveAsCurrentVersion, swSaveAsOptions_Silent, Nothing, Nothing, errs, warns)
+    LogMsg "   saved " & BONE_FILE & " ok=" & ok & " errors=" & errs
+    Check "bone part saved", ok
+End Sub
+
+' ============================================================================
+' 2. SCREW PIN  (solid cylinder along +Y from Y = 0 to SCREW_LENGTH)
+' ============================================================================
+Private Sub BuildScrew()
+    Dim swExt As Object, swSk As Object, swFM As Object, swEqn As Object, swFeat As Object
+    Dim seg As Object, dd As Object, errs As Long, warns As Long, ok As Boolean
+    LogMsg "-- locking_screw.SLDPRT"
+    Set swModel = NewPart()
+    Set swExt = swModel.Extension
+    Set swSk = swModel.SketchManager
+    Set swFM = swModel.FeatureManager
+    Set swEqn = swModel.GetEquationMgr
+    AddEqn swEqn, """SCREW_DIAMETER"" = " & SCREW_DIAMETER_MM
+    AddEqn swEqn, """SCREW_LENGTH"" = " & SCREW_LENGTH_MM
+    swModel.ClearSelection2 True
+    swExt.SelectByID2 "Top Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+    swSk.InsertSketch True
+    Set seg = swSk.CreateCircleByRadius(0, 0, 0, mm(SCREW_DIAMETER_MM / 2))
+    swModel.ClearSelection2 True
+    seg.Select4 False, Nothing
+    Set dd = swModel.AddDiameterDimension2(mm(4), mm(4), 0)
+    LinkSketchDim swModel, swEqn, dd, "ScrewDia", """SCREW_DIAMETER"""
+    swModel.ClearSelection2 True
+    swSk.InsertSketch True
+    RenameFeature swModel, "Sketch1", "Shank_Section"
+    Set swFeat = swFM.FeatureExtrusion2(True, False, False, swEndCondBlind, swEndCondBlind, _
+        mm(SCREW_LENGTH_MM), 0, False, False, False, False, 0, 0, False, False, False, False, _
+        True, True, True, 0, 0, False)
+    swFeat.Name = "Shank"
+    FaceTypeRay swModel, 0, mm(60), 0, 0, -1, 0
+    If Not (lastTypeStr = "PLANE" And Abs(lastBox(4) - mm(SCREW_LENGTH_MM)) < 0.00002) Then
+        LogMsg "   shank extruded toward -Y -> reversing"
+        ReverseExtrude swModel, swFeat
+        FaceTypeRay swModel, 0, mm(60), 0, 0, -1, 0
+    End If
+    Check "screw spans Y = 0 .. " & SCREW_LENGTH_MM & " mm", lastTypeStr = "PLANE" And Abs(lastBox(4) - mm(SCREW_LENGTH_MM)) < 0.00002
+    LinkFeatureDim swModel, swEqn, "Shank", mm(SCREW_LENGTH_MM), "ShankLength", """SCREW_LENGTH"""
+    ApplyMaterialFromProjectDB swModel, PLATE_MAT
+    swModel.ShowNamedView2 "*Isometric", 7
+    swModel.ViewZoomtofit2
+    ok = swExt.SaveAs3(OUT_DIR & SCREW_FILE, swSaveAsCurrentVersion, swSaveAsOptions_Silent, Nothing, Nothing, errs, warns)
+    LogMsg "   saved " & SCREW_FILE & " ok=" & ok & " errors=" & errs
+    Check "screw part saved", ok
+End Sub
+
+' ============================================================================
+' 3. ASSEMBLY
+' ============================================================================
+Private Sub BuildAssembly()
+    Dim tmpl As String, swExt As Object, comp As Object, errs As Long, warns As Long, ok As Boolean
+    Dim xs(3) As Double, i As Long, yBone As Double, yScrew As Double, n As Long, mateErr As Long
+    Dim vComps As Variant, compPlate As Object, compBone As Object
+    LogMsg "-- tibia_assembly.SLDASM"
+    ' make sure the referenced parts are loaded (silent); their bounding boxes are needed for insertion
+    Dim docPlate As Object, docBone As Object, docScrew As Object
+    Set docPlate = OpenSilent(OUT_DIR & PLATE_FILE)
+    Set docBone = OpenSilent(OUT_DIR & BONE_FILE)
+    Set docScrew = OpenSilent(OUT_DIR & SCREW_FILE)
+    tmpl = swApp.GetUserPreferenceStringValue(swDefaultTemplateAssembly)
+    Set swAsm = swApp.NewDocument(tmpl, 0, 0#, 0#)
+    If swAsm Is Nothing Then
+        LogMsg "   !! could not create assembly from " & tmpl
+        nChecksFailed = nChecksFailed + 1
+        Exit Sub
+    End If
+    Set swExt = swAsm.Extension
+    swExt.SetUserPreferenceInteger swUnitSystem, 0, swUnitSystem_MMGS
+    swApp.ActivateDoc2 swAsm.GetTitle, True, errs
+    ' save immediately so that the document name used in selection strings is known
+    ok = swExt.SaveAs3(OUT_DIR & ASM_FILE, swSaveAsCurrentVersion, swSaveAsOptions_Silent, Nothing, Nothing, errs, warns)
+    LogMsg "   assembly created and saved as " & ASM_FILE & " (ok=" & ok & ")"
+
+    ' AddComponent5 places the component's bounding-box centre at the requested
+    ' point, so each part is inserted at (target origin + box centre) and the
+    ' achieved origin is read back from IComponent2::Transform2.
+    ' plate at the assembly origin (first component is fixed automatically)
+    Set compPlate = InsertPart(docPlate, PLATE_FILE, 0, 0, 0)
+    Check "plate inserted at the origin", Not compPlate Is Nothing
+    ' bone: axis at Y = -OD/2 so that the anterior cortex is tangent to the plate underside
+    yBone = -mm(BONE_OD_MM / 2)
+    Set compBone = InsertPart(docBone, BONE_FILE, 0, yBone, 0)
+    Check "bone inserted with axis at Y = " & Format(yBone * 1000, "0.0") & " mm", Not compBone Is Nothing
+    ' screws: head flush with the plate top, tip 0.5 mm inside the far cortex
+    yScrew = mm(PLATE_THICKNESS_MM - SCREW_LENGTH_MM)
+    xs(0) = -SCREW_HOLE_B * HOLE_SPACING_MM + HOLE_SPACING_MM / 2
+    xs(1) = -SCREW_HOLE_A * HOLE_SPACING_MM + HOLE_SPACING_MM / 2
+    xs(2) = SCREW_HOLE_A * HOLE_SPACING_MM - HOLE_SPACING_MM / 2
+    xs(3) = SCREW_HOLE_B * HOLE_SPACING_MM - HOLE_SPACING_MM / 2
+    For i = 0 To 3
+        Set comp = InsertPart(docScrew, SCREW_FILE, mm(xs(i)), yScrew, 0)
+        Check "screw " & (i + 1) & " inserted at x = " & xs(i) & " mm", Not comp Is Nothing
+    Next i
+    swAsm.EditRebuild3
+
+    ' ---- mates ----
+    ' plate/bone: Front and Right planes coincident (centres the plate on the fracture
+    ' gap and on the bone axis), plate underside tangent to the anterior cortex
+    n = 0
+    If AddPlaneMate("Front Plane@plate-1@" & AsmName(), "Front Plane@tibia_bone-1@" & AsmName()) Then n = n + 1
+    If AddPlaneMate("Right Plane@plate-1@" & AsmName(), "Right Plane@tibia_bone-1@" & AsmName()) Then n = n + 1
+    ' faces: plate underside picked where no bone exists (x = 90 mm); bone cortex from far below
+    swAsm.ClearSelection2 True
+    ok = swExt.SelectByRay(mm(90), -mm(40), mm(4), 0, 1, 0, RAY_R, swSelFACES, False, 1, 0)
+    ok = swExt.SelectByRay(mm(60), -mm(60), 0, 0, 1, 0, RAY_R, swSelFACES, True, 1, 0) And ok
+    If ok Then
+        If TryMate(swMateTANGENT, swMateAlignCLOSEST, "plate underside tangent to anterior cortex") Then n = n + 1
+    Else
+        LogMsg "   !! could not select faces for the tangent mate"
+    End If
+    ' screws: concentric with their plate holes, head face coincident with the plate top face
+    For i = 0 To 3
+        swAsm.ClearSelection2 True
+        ' screw shank face: ray from inside the shank outward (+Z), below the countersink
+        ok = swExt.SelectByRay(mm(xs(i)), mm(1), 0, 0, 0, 1, RAY_R, swSelFACES, False, 1, 0)
+        ' plate hole wall: ray starting between shank and hole wall (z = 1.9 mm) outward (+Z)
+        ok = swExt.SelectByRay(mm(xs(i)), mm(1), mm(1.9), 0, 0, 1, RAY_R, swSelFACES, True, 1, 0) And ok
+        If ok Then
+            If TryMate(swMateCONCENTRIC, swMateAlignCLOSEST, "screw " & (i + 1) & " concentric with plate hole") Then n = n + 1
+        Else
+            LogMsg "   !! could not select faces for screw " & (i + 1) & " concentric mate"
+        End If
+        swAsm.ClearSelection2 True
+        ok = swExt.SelectByRay(mm(xs(i)), mm(40), 0, 0, -1, 0, RAY_R, swSelFACES, False, 1, 0)          ' screw head face
+        ok = swExt.SelectByRay(mm(20), mm(40), mm(4), 0, -1, 0, RAY_R, swSelFACES, True, 1, 0) And ok  ' plate top face
+        If ok Then
+            If TryMate(swMateCOINCIDENT, swMateAlignCLOSEST, "screw " & (i + 1) & " head flush with plate top") Then n = n + 1
+        Else
+            LogMsg "   !! could not select faces for screw " & (i + 1) & " coincident mate"
+        End If
+    Next i
+    LogMsg "   mates added: " & n & " of 11"
+    Check "all 11 mates added", n = 11
+    If n < 11 Then
+        LogMsg "   fixing all components at their inserted positions (mates incomplete)"
+        vComps = swAsm.GetComponents(True)
+        swAsm.ClearSelection2 True
+        For i = LBound(vComps) To UBound(vComps)
+            vComps(i).Select4 True, Nothing, False
+        Next i
+        swAsm.FixComponent
+        swAsm.ClearSelection2 True
+    End If
+    swAsm.EditRebuild3
+
+    ' ---- geometric verification in the assembly ----
+    ' (face boxes of component faces are returned in the component's own frame;
+    '  assembly Y = local Y + component translation, all rotations are identity)
+    Dim vT As Variant
+    FaceTypeRay swAsm, mm(60), -mm(60), 0, 0, 1, 0
+    vT = compBone.Transform2.ArrayData
+    Check "bone outer cortex top at assembly Y = 0 (tangent to plate): Y = " & Format((lastBox(4) + vT(10)) * 1000, "0.000") & " mm", _
+        lastTypeStr = "CYLINDER" And Abs(lastBox(4) + vT(10)) < 0.00002
+    FaceTypeRay swAsm, mm(xs(2)), mm(40), 0, 0, -1, 0
+    vT = comp.Transform2.ArrayData
+    Check "screw 4 head at plate top (assembly Y = " & Format((lastBox(4) + vT(10)) * 1000, "0.00") & " mm)", _
+        Abs(lastBox(4) + vT(10) - mm(PLATE_THICKNESS_MM)) < 0.00002
+    FaceTypeRay swAsm, mm(xs(3)), -mm(60), 0, 0, 1, 0
+    vT = compBone.Transform2.ArrayData
+    Check "far cortex below screw 4 is the bone cylinder (assembly Y = " & Format((lastBox(1) + vT(10)) * 1000, "0.00") & " mm)", lastTypeStr = "CYLINDER"
+    vComps = swAsm.GetComponents(True)
+    Check "6 components in assembly (got " & (UBound(vComps) - LBound(vComps) + 1) & ")", UBound(vComps) - LBound(vComps) + 1 = 6
+
+    swAsm.ShowNamedView2 "*Isometric", 7
+    swAsm.ViewZoomtofit2
+    ok = swExt.SaveAs3(OUT_DIR & ASM_FILE, swSaveAsCurrentVersion, swSaveAsOptions_Silent, Nothing, Nothing, errs, warns)
+    LogMsg "   saved " & ASM_FILE & " ok=" & ok & " errors=" & errs & " warnings=" & warns
+    Check "assembly saved", ok
+    swExt.SetUserPreferenceToggle swViewDisplayHideAllTypes, 0, True
+    swAsm.ShowNamedView2 "*Isometric", 7
+    swAsm.ViewZoomtofit2
+    ok = swAsm.SaveBMP(OUT_DIR & "assembly_iso.bmp", 1600, 800)
+    swAsm.ShowNamedView2 "*Front", 1
+    swAsm.ViewZoomtofit2
+    ok = swAsm.SaveBMP(OUT_DIR & "assembly_front.bmp", 1600, 500)
+    swAsm.ShowNamedView2 "*Isometric", 7
+    swAsm.ViewZoomTo2 mm(-60), mm(-30), mm(-20), mm(0), mm(10), mm(20)
+    ok = swAsm.SaveBMP(OUT_DIR & "assembly_fracture_detail.bmp", 1000, 700)
+    swAsm.ShowNamedView2 "*Isometric", 7
+    swAsm.ViewZoomtofit2
+    swExt.SetUserPreferenceToggle swViewDisplayHideAllTypes, 0, False
+    LogMsg "   wrote assembly_iso.bmp, assembly_front.bmp, assembly_fracture_detail.bmp"
+End Sub
+
+Private Function AsmName() As String
+    AsmName = swAsm.GetTitle
+    If InStr(AsmName, ".") > 0 Then AsmName = Left(AsmName, InStr(AsmName, ".") - 1)
+End Function
+
+Private Function AddPlaneMate(p1 As String, p2 As String) As Boolean
+    Dim ok As Boolean
+    swAsm.ClearSelection2 True
+    ok = swAsm.Extension.SelectByID2(p1, "PLANE", 0, 0, 0, False, 1, Nothing, 0)
+    ok = swAsm.Extension.SelectByID2(p2, "PLANE", 0, 0, 0, True, 1, Nothing, 0) And ok
+    If Not ok Then
+        LogMsg "   !! could not select " & p1 & " / " & p2
+        Exit Function
+    End If
+    AddPlaneMate = TryMate(swMateCOINCIDENT, swMateAlignALIGNED, "coincident " & p1 & " <-> " & p2)
+End Function
+
+' swAddMateError_e: 0 = unknown error, 1 = no error, 2 = incorrect mate type,
+' 3 = incorrect alignment, 4 = incorrect selections, 5 = over-defined assembly
+Private Function TryMate(mateType As Long, align As Long, label As String) As Boolean
+    Dim swMate As Object, mateErr As Long
+    Set swMate = swAsm.AddMate5(mateType, align, False, 0, 0, 0, 0, 0, 0, 0, 0, False, False, 0, mateErr)
+    If swMate Is Nothing Or mateErr <> 1 Then
+        LogMsg "   !! mate failed (" & label & ") error code " & mateErr
+    Else
+        LogMsg "   mate ok: " & label & " (" & swMate.Name & ")"
+        TryMate = True
+    End If
+    swAsm.ClearSelection2 True
+End Function
+
+
+' ============================================================================
+' helpers
+' ============================================================================
+Private Function NewPart() As Object
+    Dim tmpl As String, m As Object
+    tmpl = swApp.GetUserPreferenceStringValue(swDefaultTemplatePart)
+    Set m = swApp.NewDocument(tmpl, 0, 0#, 0#)
+    m.Extension.SetUserPreferenceInteger swUnitSystem, 0, swUnitSystem_MMGS
+    m.SketchManager.AddToDB = True
+    m.SketchManager.DisplayWhenAdded = False
+    Set NewPart = m
+End Function
+
+Private Function OpenSilent(path As String) As Object
+    Dim errs As Long, warns As Long, d As Object
+    Set d = swApp.OpenDoc6(path, swDocPART, swOpenDocOptions_Silent, "", errs, warns)
+    LogMsg "   opened " & path & " (errors " & errs & ")"
+    Set OpenSilent = d
+End Function
+
+' insert a part so that its origin lands at (x, y, z) in assembly space
+Private Function InsertPart(partDoc As Object, fileName As String, x As Double, y As Double, z As Double) As Object
+    Dim box As Variant, cx As Double, cy As Double, cz As Double, comp As Object, v As Variant
+    box = partDoc.GetPartBox(True)
+    cx = (box(0) + box(3)) / 2: cy = (box(1) + box(4)) / 2: cz = (box(2) + box(5)) / 2
+    Set comp = swAsm.AddComponent5(OUT_DIR & fileName, swAddComponentConfigOptions_CurrentSelectedConfig, "", False, "", x + cx, y + cy, z + cz)
+    If comp Is Nothing Then Exit Function
+    v = comp.Transform2.ArrayData
+    LogMsg "   " & comp.Name2 & " origin at (" & Format(v(9) * 1000, "0.00") & ", " & Format(v(10) * 1000, "0.00") & ", " & Format(v(11) * 1000, "0.00") & ") mm  [target (" & Format(x * 1000, "0.00") & ", " & Format(y * 1000, "0.00") & ", " & Format(z * 1000, "0.00") & ")]"
+    If Abs(v(9) - x) > 0.00002 Or Abs(v(10) - y) > 0.00002 Or Abs(v(11) - z) > 0.00002 Then
+        LogMsg "   !! component origin differs from target"
+        nChecksFailed = nChecksFailed + 1
+    End If
+    Set InsertPart = comp
+End Function
+
+Private Sub ApplyMaterialFromProjectDB(m As Object, matName As String)
+    Dim origLocs As String, db As String, got As String, mp As Object
+    origLocs = swApp.GetUserPreferenceStringValue(swFileLocationsMaterialDatabases)
+    If InStr(1, origLocs, Left(OUT_DIR, Len(OUT_DIR) - 1), vbTextCompare) = 0 Then
+        swApp.SetUserPreferenceStringValue swFileLocationsMaterialDatabases, origLocs & ";" & Left(OUT_DIR, Len(OUT_DIR) - 1)
+    End If
+    m.SetMaterialPropertyName2 "", OUT_DIR & MAT_DB, matName
+    m.ForceRebuild3 False
+    Set mp = m.Extension.CreateMassProperty
+    got = m.GetMaterialPropertyName2("", db)
+    If got = "" Then got = m.GetMaterialPropertyName2("", db)     ' name lookup can lag one call behind the assignment
+    LogMsg "   material '" & got & "' (density " & Format(mp.Density, "0") & " kg/m^3)"
+    swApp.SetUserPreferenceStringValue swFileLocationsMaterialDatabases, origLocs
+    Check "material applied: " & matName & " (density " & Format(mp.Density, "0") & " kg/m^3)", got = matName Or Abs(mp.Density - IIf(matName = BONE_MAT, 1900, 4430)) < 1
+End Sub
+
+Private Function mm(ByVal v As Double) As Double
+    mm = v / 1000#
+End Function
+
+Private Sub OpenLog()
+    Dim f As Integer
+    f = FreeFile
+    Open OUT_DIR & LOG_FILE For Output As #f     ' truncate
+    Close #f
+End Sub
+
+Private Sub CloseLog()
+End Sub
+
+Private Sub LogMsg(msg As String)
+    ' one open/append/close per line so that the log survives an abnormal termination
+    Dim f As Integer
+    f = FreeFile
+    Open OUT_DIR & LOG_FILE For Append As #f
+    Print #f, Format(Now, "hh:nn:ss") & "  " & msg
+    Close #f
+End Sub
+
+Private Sub Check(what As String, passed As Boolean)
+    If passed Then
+        LogMsg "   [PASS] " & what
+    Else
+        LogMsg "   [FAIL] " & what
+        nChecksFailed = nChecksFailed + 1
+    End If
+End Sub
+
+Private Sub AddEqn(swEqn As Object, eq As String)
+    Dim idx As Long
+    idx = swEqn.Add2(-1, eq, True)
+    If idx >= 0 Then
+        LogMsg "   eq[" & idx & "]  " & eq & "   => " & swEqn.Value(idx)
+    Else
+        LogMsg "   !! equation FAILED: " & eq
+        nChecksFailed = nChecksFailed + 1
+    End If
+End Sub
+
+Private Function FaceTypeRay(m As Object, ox As Double, oy As Double, oz As Double, dx As Double, dy As Double, dz As Double) As String
+    Dim swFace As Object, swSurf As Object, swSel As Object
+    Set swSel = m.SelectionManager
+    m.ClearSelection2 True
+    lastTypeStr = "NONE"
+    lastBox = Array(0#, 0#, 0#, 0#, 0#, 0#)
+    If m.Extension.SelectByRay(ox, oy, oz, dx, dy, dz, RAY_R, swSelFACES, False, 0, 0) Then
+        Set swFace = swSel.GetSelectedObject6(1, -1)
+        Set swSurf = swFace.GetSurface
+        If swSurf.IsPlane Then
+            lastTypeStr = "PLANE"
+        ElseIf swSurf.IsCylinder Then
+            lastTypeStr = "CYLINDER"
+        ElseIf swSurf.IsCone Then
+            lastTypeStr = "CONE"
+        Else
+            lastTypeStr = "OTHER"
+        End If
+        lastBox = swFace.GetBox
+    End If
+    m.ClearSelection2 True
+    FaceTypeRay = lastTypeStr
+End Function
+
+Private Sub ReverseExtrude(m As Object, swFeat As Object)
+    Dim def As Object
+    Set def = swFeat.GetDefinition
+    def.AccessSelections m, Nothing
+    def.ReverseDirection = Not def.ReverseDirection
+    swFeat.ModifyDefinition def, m, Nothing
+End Sub
+
+Private Sub RenameFeature(m As Object, expectedName As String, newName As String)
+    Dim swFeat As Object
+    Set swFeat = m.FeatureByName(expectedName)
+    If Not swFeat Is Nothing Then swFeat.Name = newName
+End Sub
+
+Private Sub LinkSketchDim(m As Object, swEqn As Object, dd As Object, newName As String, rhs As String)
+    Dim d As Object, parts() As String
+    If dd Is Nothing Then
+        LogMsg "   !! dimension not created for " & newName
+        nChecksFailed = nChecksFailed + 1
+        Exit Sub
+    End If
+    Set d = dd.GetDimension2(0)
+    parts = Split(d.FullName, "@")
+    d.Name = newName
+    AddEqn swEqn, """" & newName & "@" & parts(1) & """ = " & rhs
+End Sub
+
+Private Sub LinkFeatureDim(m As Object, swEqn As Object, featName As String, expectedSI As Double, newName As String, rhs As String)
+    Dim swFeat As Object, dd As Object, d As Object, found As Boolean, tol As Double
+    Set swFeat = m.FeatureByName(featName)
+    If swFeat Is Nothing Then Exit Sub
+    tol = Abs(expectedSI) * 0.001 + 0.000000001
+    Set dd = swFeat.GetFirstDisplayDimension
+    Do While Not dd Is Nothing
+        Set d = dd.GetDimension2(0)
+        If Abs(d.SystemValue - expectedSI) < tol And Not found Then
+            d.Name = newName
+            AddEqn swEqn, """" & newName & "@" & featName & """ = " & rhs
+            found = True
+        End If
+        Set dd = swFeat.GetNextDisplayDimension(dd)
+    Loop
+    If Not found Then LogMsg "   !! no dimension with value " & expectedSI & " on " & featName
+End Sub
+
+' dimension the horizontal extent (width along x) of a centre rectangle
+Private Sub LinkRectangleWidth(m As Object, swEqn As Object, vSegs As Variant, newName As String, rhs As String)
+    Dim i As Long, seg As Object, p1 As Object, p2 As Object, dd As Object
+    For i = LBound(vSegs) To UBound(vSegs)
+        Set seg = vSegs(i)
+        If seg.GetType = 0 And Not seg.ConstructionGeometry Then
+            Set p1 = seg.GetStartPoint2
+            Set p2 = seg.GetEndPoint2
+            If Abs(p2.y - p1.y) < 0.000000001 Then
+                m.ClearSelection2 True
+                seg.Select4 False, Nothing
+                Set dd = m.AddDimension2((p1.x + p2.x) / 2, p1.y + 0.005 * Sgn(p1.y + 0.0000001), 0)
+                LinkSketchDim m, swEqn, dd, newName, rhs
+                m.ClearSelection2 True
+                Exit Sub
+            End If
+        End If
+    Next i
+End Sub

@@ -1,0 +1,10 @@
+20:12:54  build_healing_model.m start  MATLAB 26.1.0.3203278 (R2026a)
+20:12:54  I = 1.0631e-10 m^4, k_plate(12EI/Lw^3) = 1.1991e+06 N/m, spec 1.2e6; kappa = 5.5096 1/m
+20:13:21  MATLAB Function block script set (290 chars)
+20:13:28  saved C:\Users\ahans\tibial-plate-f382\output\healing_model.slx
+20:13:52  simulated 241 samples, t = 0..12.0 weeks
+20:13:52  sigma(0) = 207.9 MPa, sigma(6) = 145.6 MPa, sigma(12) = 112.1 MPa
+20:13:52  plate load share: 0.993 at t=0, 0.535 at t=12
+20:14:12  wrote simulink_stress_vs_time.png
+20:14:13  wrote simulink_block_diagram.png
+20:14:13  done

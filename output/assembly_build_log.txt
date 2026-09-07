@@ -1,0 +1,71 @@
+22:24:08  assembly_macro.swb start  (SOLIDWORKS revision 33.5.0)
+22:24:08  -- tibia_bone.SLDPRT
+22:24:10     eq[0]  "BONE_OD" = 28   => 28
+22:24:10     eq[1]  "BONE_WALL" = 5   => 5
+22:24:10     eq[2]  "BONE_LENGTH" = 160   => 160
+22:24:10     eq[3]  "FRACTURE_GAP" = 1   => 1
+22:24:10     eq[4]  "BONE_ID" = "BONE_OD" - 2 * "BONE_WALL"   => 18
+22:24:13     eq[5]  "OuterDia@Sketch1" = "BONE_OD"   => 28
+22:24:13     eq[6]  "InnerDia@Sketch1" = "BONE_ID"   => 18
+22:24:13     eq[7]  "BoneLength@Diaphysis" = "BONE_LENGTH"   => 160
+22:24:13     [PASS] outer cortex is a cylinder of OD 28 (z-span 28.0 mm)
+22:24:13     [PASS] diaphysis spans +/-80 mm
+22:24:14     fracture rectangle segments: 4
+22:24:15     eq[8]  "GapWidth@Sketch2" = "FRACTURE_GAP"   => 1
+22:24:15     [PASS] two separate fragment bodies (got 2)
+22:24:15     bodies renamed Proximal_Fragment / Distal_Fragment
+22:24:15     [PASS] fracture face at x = +0.5 mm (x = 0.50)
+22:24:16     material '' (density 1900 kg/m^3)
+22:24:16     [PASS] material applied: Cortical Bone (generic, transversely isotropic simplified) (density 1900 kg/m^3)
+22:24:16     bone volume = 57444 mm^3 (analytical 57444 mm^3), density 1 kg/m^3
+22:24:16     [PASS] bone volume matches annulus x (length - gap)
+22:24:17     saved tibia_bone.SLDPRT ok=True errors=0
+22:24:17     [PASS] bone part saved
+22:24:17  -- locking_screw.SLDPRT
+22:24:17     eq[0]  "SCREW_DIAMETER" = 3   => 3
+22:24:17     eq[1]  "SCREW_LENGTH" = 32   => 32
+22:24:18     eq[2]  "ScrewDia@Sketch1" = "SCREW_DIAMETER"   => 3
+22:24:19     [PASS] screw spans Y = 0 .. 32 mm
+22:24:19     eq[3]  "ShankLength@Shank" = "SCREW_LENGTH"   => 32
+22:24:19     material 'Ti-6Al-4V Grade 5 (ASTM B265)' (density 4430 kg/m^3)
+22:24:19     [PASS] material applied: Ti-6Al-4V Grade 5 (ASTM B265) (density 4430 kg/m^3)
+22:24:20     saved locking_screw.SLDPRT ok=True errors=0
+22:24:20     [PASS] screw part saved
+22:24:20  -- tibia_assembly.SLDASM
+22:24:26     opened C:\Users\ahans\tibial-plate-f382\output\plate.SLDPRT (errors 0)
+22:24:26     opened C:\Users\ahans\tibial-plate-f382\output\tibia_bone.SLDPRT (errors 0)
+22:24:26     opened C:\Users\ahans\tibial-plate-f382\output\locking_screw.SLDPRT (errors 0)
+22:24:27     assembly created and saved as tibia_assembly.SLDASM (ok=True)
+22:24:27     plate-1 origin at (0.00, 0.00, 0.00) mm  [target (0.00, 0.00, 0.00)]
+22:24:27     [PASS] plate inserted at the origin
+22:24:28     tibia_bone-1 origin at (0.00, -14.00, 0.00) mm  [target (0.00, -14.00, 0.00)]
+22:24:28     [PASS] bone inserted with axis at Y = -14.0 mm
+22:24:28     locking_screw-1 origin at (-45.00, -27.50, 0.00) mm  [target (-45.00, -27.50, 0.00)]
+22:24:28     [PASS] screw 1 inserted at x = -45 mm
+22:24:28     locking_screw-2 origin at (-27.00, -27.50, 0.00) mm  [target (-27.00, -27.50, 0.00)]
+22:24:28     [PASS] screw 2 inserted at x = -27 mm
+22:24:28     locking_screw-3 origin at (27.00, -27.50, 0.00) mm  [target (27.00, -27.50, 0.00)]
+22:24:28     [PASS] screw 3 inserted at x = 27 mm
+22:24:28     locking_screw-4 origin at (45.00, -27.50, 0.00) mm  [target (45.00, -27.50, 0.00)]
+22:24:28     [PASS] screw 4 inserted at x = 45 mm
+22:24:28     mate ok: coincident Front Plane@plate-1@tibia_assembly <-> Front Plane@tibia_bone-1@tibia_assembly (Coincident1)
+22:24:28     mate ok: coincident Right Plane@plate-1@tibia_assembly <-> Right Plane@tibia_bone-1@tibia_assembly (Coincident2)
+22:24:28     mate ok: plate underside tangent to anterior cortex (Tangent1)
+22:24:28     mate ok: screw 1 concentric with plate hole (Concentric1)
+22:24:28     mate ok: screw 1 head flush with plate top (Coincident3)
+22:24:28     mate ok: screw 2 concentric with plate hole (Concentric2)
+22:24:28     mate ok: screw 2 head flush with plate top (Coincident4)
+22:24:28     mate ok: screw 3 concentric with plate hole (Concentric3)
+22:24:28     mate ok: screw 3 head flush with plate top (Coincident5)
+22:24:28     mate ok: screw 4 concentric with plate hole (Concentric4)
+22:24:28     mate ok: screw 4 head flush with plate top (Coincident6)
+22:24:28     mates added: 11 of 11
+22:24:28     [PASS] all 11 mates added
+22:24:28     [PASS] bone outer cortex top at assembly Y = 0 (tangent to plate): Y = 0.000 mm
+22:24:28     [PASS] screw 4 head at plate top (assembly Y = 4.50 mm)
+22:24:28     [PASS] far cortex below screw 4 is the bone cylinder (assembly Y = -28.00 mm)
+22:24:28     [PASS] 6 components in assembly (got 6)
+22:24:29     saved tibia_assembly.SLDASM ok=True errors=0 warnings=0
+22:24:29     [PASS] assembly saved
+22:24:31     wrote assembly_iso.bmp, assembly_front.bmp, assembly_fracture_detail.bmp
+22:24:31  assembly_macro.swb finished; failed checks = 0

@@ -1,0 +1,3 @@
+study,load_case,max_von_mises_MPa,max_shear_MPa,max_displacement_mm,angular_deflection_deg,strength_limit_MPa,FOS,FOS_basis,elements,nodes,mesh_max_mm,mesh_min_mm,applied_moment_or_torque_Nm,nominal_stress_MPa,midspan_deflection_mm,bending_stiffness_N_per_mm,structural_stiffness_EIe_Nm2,global_max_von_mises_MPa
+F382_4PT_BEND,four-point bending 500 N total (250 N per roller) support span 100 mm load span 20 mm,509.49,294.15,1.5190,,880,1.727,von Mises vs yield,21685,35518,2.0,0.4,10.00,211.6,1.0037,498.14,9.299,509.49
+TORSION_10Nm,10 N.m torque about the plate axis; -X end fixed; +X end loaded,404.15,233.32,1.3167,10.2604,550,2.357,max shear (INT/2) vs shear yield,21685,35518,2.0,0.4,10.00,132.1,,,,404.15

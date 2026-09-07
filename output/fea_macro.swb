@@ -1,0 +1,827 @@
+' ============================================================================
+'  fea_macro.swb
+'  SOLIDWORKS Simulation set-up, mesh-convergence and solution for the tibial
+'  locking plate: ASTM F382 four-point bending and torsion.
+'
+'  Target   : SOLIDWORKS 2025 + SOLIDWORKS Simulation add-in (API revision 33)
+'  Language : SOLIDWORKS VBA (late-bound; no type-library references required)
+'  Requires : <OUT_DIR>\plate.SLDPRT built by plate_macro.swb (split-line
+'             roller strips F382_Roller_Lines and reference axis Plate_Axis_X)
+'  Run      : Tools > Macro > Run... > fea_macro.swb (module fea_macro1, Sub main)
+'             or ISldWorks::RunMacro2 "fea_macro.swb", "fea_macro1", "main"
+'
+'  Study 1  F382_4PT_BEND  (static, linear elastic)
+'     - support rollers: bottom-face strips at x = +/-50 mm (SUPPORT_SPAN 100 mm):
+'         left strip  Fixed geometry (all translations = 0) -> pinned support
+'         right strip Roller/Slider (normal translation = 0) -> roller support
+'     - loading rollers: top-face strips at x = +/-10 mm (LOAD_SPAN 20 mm):
+'         500 N total applied as a uniform pressure over the strips (250 N per roller)
+'     - material Ti-6Al-4V (project specification) set explicitly on the study
+'     - curvature-based mesh, high quality; convergence runs at 3, 1 and 2 mm
+'       maximum element size (minimum = max / 5); the 2 mm / 0.4 mm mesh is
+'       the reported study mesh
+'  Study 2  TORSION_10Nm  (static, linear elastic)
+'     - fixed geometry on the four end faces at x = -100 mm
+'     - 10 N.m torque about Plate_Axis_X applied on the four end faces at x = +100 mm
+'     - same mesh settings (2 mm / 0.4 mm)
+'
+'  Output   : <OUT_DIR>\mesh_convergence.csv
+'             <OUT_DIR>\fea_results.csv
+'             <OUT_DIR>\fea_bending_stress.bmp / .png, fea_bending_stress_top.bmp
+'             <OUT_DIR>\fea_bending_deflection.bmp / .png
+'             <OUT_DIR>\fea_bending_fos.bmp / .png
+'             <OUT_DIR>\fea_torsion_stress.bmp / .png  (stress intensity = 2 x max shear)
+'             <OUT_DIR>\fea_torsion_vonmises.bmp, fea_torsion_deflection.bmp, fea_torsion_fos.bmp
+'             <OUT_DIR>\fea_build_log.txt ; studies and results saved in plate.SLDPRT
+' ============================================================================
+Option Explicit
+
+Const OUT_DIR As String = "C:\Users\ahans\tibial-plate-f382\output\"
+Const PART_FILE As String = "plate.SLDPRT"
+Const LOG_FILE As String = "fea_build_log.txt"
+Const SIM_DLL As String = "C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\Simulation\cosworks.dll"
+
+' ---- plate geometry (must match plate_macro.swb) ----
+Const LENGTH_MM As Double = 200
+Const WIDTH_MM As Double = 14
+Const THICKNESS_MM As Double = 4.5
+Const SUPPORT_SPAN_MM As Double = 100
+Const LOAD_SPAN_MM As Double = 20
+
+' ---- load cases ----
+Const BEND_LOAD_N As Double = 500          ' total four-point-bend load (250 N per loading roller)
+Const TORQUE_NM As Double = 10             ' applied torque
+
+' ---- material: Ti-6Al-4V, project specification ----
+Const MAT_NAME As String = "Ti-6Al-4V (project spec)"
+Const E_PA As Double = 114000000000#
+Const NU As Double = 0.34
+Const RHO As Double = 4430
+Const SIG_Y_PA As Double = 880000000#
+Const SIG_UTS_PA As Double = 950000000#
+Const TAU_Y_PA As Double = 550000000#
+
+' ---- mesh ----
+Const MESH_MAX_MM As Double = 2
+Const MESH_MIN_MM As Double = 0.4
+
+' ---- Simulation API constants (cosworks.tlb) ----
+Const swsAnalysisStudyTypeStatic As Long = 0
+Const swsRestraintTypeFixed As Long = 0
+Const swsRestraintTypeImmovable As Long = 1
+Const swsRestraintTypeRoller As Long = 3
+Const swsRestraintTypeReferenceGeometry As Long = 5
+Const swsSelEDGES As Long = 1
+Const swsForceTypeTorque As Long = 2
+Const swsRemoteLoadType_RigidLoadOrMass As Long = 1
+Const swsForceTypeNormal As Long = 1
+Const swsForceUnitN As Long = 0
+Const swsMomentUnit_NewtonMeter As Long = 0
+Const swsMesherTypeAlternate As Long = 1      ' curvature-based
+Const swsMeshQualityHigh As Long = 1
+Const swsLinearUnitMillimeters As Long = 0
+Const swsSolverTypeFFEPlus As Long = 2
+Const swsUnitSI As Long = 0
+Const swsResultDisplacement As Long = 1
+Const swsResultStress As Long = 2
+Const swsResultFactorOfSafety As Long = 4
+Const swsStress_VON As Long = 9
+Const swsStress_INT As Long = 10
+Const swsDisplacement_URES As Long = 3
+Const swsStrengthUnit_NewtonPerSquareMillimeter As Long = 3
+Const swsDeformAutomatic As Long = 0
+' ---- SOLIDWORKS API constants (swconst.tlb) ----
+Const swDocPART As Long = 1
+Const swOpenDocOptions_Silent As Long = 1
+Const swSelFACES As Long = 2
+Const swViewDisplayHideAllTypes As Long = 198
+Const swSaveAsOptions_Silent As Long = 1
+Const swSaveAsCurrentVersion As Long = 0
+Const RAY_R As Double = 0.0003
+Const PI As Double = 3.14159265358979
+
+Dim swApp As Object, swModel As Object, swExt As Object, swSelMgr As Object
+Dim cwApp As Object, cwDoc As Object, studyMgr As Object
+Dim logNum As Integer, curStep As String, nChecksFailed As Long
+Dim resultsCsv As Integer
+Dim lastMaxNode As Long
+
+' ============================================================================
+Sub main()
+    On Error GoTo ErrHandler
+    Set swApp = Application.SldWorks
+    OpenLog
+    LogMsg "fea_macro.swb start  (SOLIDWORKS revision " & swApp.RevisionNumber & ")"
+    Dim errs As Long, warns As Long, r As Long
+
+    curStep = "load Simulation add-in"
+    ' LoadAddIn returns 0 when the add-in is loaded by this call; if it was already
+    ' loaded it returns -1 and GetAddInObject fails, so unload and reload it.
+    r = swApp.LoadAddIn(SIM_DLL)
+    LogMsg "   LoadAddIn -> " & r
+    If r <> 0 Then
+        r = swApp.UnloadAddIn(SIM_DLL)
+        LogMsg "   UnloadAddIn -> " & r
+        r = swApp.LoadAddIn(SIM_DLL)
+        LogMsg "   LoadAddIn (retry) -> " & r
+    End If
+    Dim cwAddin As Object
+    Set cwAddin = swApp.GetAddInObject("SldWorks.Simulation")
+    If cwAddin Is Nothing Then
+        LogMsg "   !! GetAddInObject(SldWorks.Simulation) returned Nothing"
+        Check "Simulation add-in available", False
+        CloseLog
+        Exit Sub
+    End If
+    Set cwApp = cwAddin.CosmosWorks
+    Check "Simulation add-in available", Not cwApp Is Nothing
+
+    curStep = "open part"
+    Set swModel = swApp.OpenDoc6(OUT_DIR & PART_FILE, swDocPART, swOpenDocOptions_Silent, "", errs, warns)
+    Check "plate.SLDPRT opened (errors " & errs & ")", Not swModel Is Nothing
+    swApp.ActivateDoc2 swModel.GetTitle, True, errs
+    Set swExt = swModel.Extension
+    Set swSelMgr = swModel.SelectionManager
+    Set cwDoc = cwApp.ActiveDoc
+    Check "Simulation document available", Not cwDoc Is Nothing
+    Set studyMgr = cwDoc.StudyManager
+    swApp.FrameState = 1                         ' maximise the window for image export
+    swExt.SetUserPreferenceToggle swViewDisplayHideAllTypes, 0, True
+
+    OpenResultsCsv
+
+    curStep = "study 1":  RunBendingStudy
+    curStep = "study 2":  RunTorsionStudy
+
+    curStep = "save part"
+    swModel.ClearSelection2 True
+    swExt.SetUserPreferenceToggle swViewDisplayHideAllTypes, 0, False
+    r = swModel.Save3(swSaveAsOptions_Silent, errs, warns)
+    LogMsg "-- part saved with studies (errors " & errs & ", warnings " & warns & ")"
+    Close #resultsCsv
+    LogMsg "fea_macro.swb finished; failed checks = " & nChecksFailed
+    CloseLog
+    Exit Sub
+ErrHandler:
+    LogMsg "ERROR in step [" & curStep & "]: " & Err.Number & " - " & Err.Description
+    nChecksFailed = nChecksFailed + 1
+    Resume Next
+End Sub
+
+' ============================================================================
+' STUDY 1 - ASTM F382 FOUR-POINT BENDING
+' ============================================================================
+Private Sub RunBendingStudy()
+    Dim study As Object, lbc As Object, errCode As Long, i As Long
+    Dim vLoadFaces As Variant, aTot As Double, pressureVal As Double
+    Dim restraint As Object, force As Object, csvNum As Integer, vReact As Variant, rTot As Double
+    Dim sizes As Variant, maxSize As Double, minSize As Double, t0 As Double
+    Dim vmMax As Double, uMax As Double, nEl As Long, nNd As Long, solveS As Double, vmGlobal As Double, vmHole As Double, uMidRun As Double
+    LogMsg "-- Study 1: F382_4PT_BEND"
+    Set study = NewStudy("F382_4PT_BEND")
+    If study Is Nothing Then Exit Sub
+    SetStudyMaterial study
+    curStep = "study 1 lbc manager"
+    Set lbc = study.LoadsAndRestraintsManager
+
+    ' --- support rollers: the split-line EDGES on the bottom face at x = +/- SUPPORT_SPAN/2.
+    '     Restraining a line lets the section rotate freely (knife-edge roller); a strip
+    '     would clamp the rotation.  Left edge: all translations fixed (pin).  Right edge:
+    '     only the translation normal to the Top Plane (roller), so the span is
+    '     statically determinate and no axial force is induced.
+    curStep = "study 1 supports"
+    Dim eL As Object, eR As Object, topPlane As Object
+    Set eL = EdgeByRay(-mm(SUPPORT_SPAN_MM / 2), -mm(30), mm(4), 0, 1, 0)
+    Set eR = EdgeByRay(mm(SUPPORT_SPAN_MM / 2), -mm(30), mm(4), 0, 1, 0)
+    Check "support edges at x = +/-50 mm found", (Not eL Is Nothing) And (Not eR Is Nothing)
+    Set restraint = lbc.AddRestraint(swsRestraintTypeFixed, Array(eL), Nothing, errCode)
+    Check "left support edge: pinned (all translations fixed) (error " & errCode & ")", errCode = 0
+    swModel.ClearSelection2 True
+    swExt.SelectByID2 "Top Plane", "PLANE", 0, 0, 0, False, 0, Nothing, 0
+    Set topPlane = swSelMgr.GetSelectedObject6(1, -1)
+    swModel.ClearSelection2 True
+    Set restraint = lbc.AddRestraint(swsRestraintTypeReferenceGeometry, Array(eR), topPlane, errCode)
+    If errCode = 0 And Not restraint Is Nothing Then
+        restraint.RestraintBeginEdit
+        restraint.SetTranslationComponentsValues2 False, False, True, 0, 0, 0
+        errCode = restraint.RestraintEndEdit
+        LogMsg "   right support edge: translation normal to Top Plane = 0 (roller), end-edit " & errCode
+        Check "right support edge: roller (reference-geometry restraint)", errCode = 0
+    Else
+        LogMsg "   reference-geometry restraint rejected (error " & errCode & ") -> right edge pinned as well"
+        Set restraint = lbc.AddRestraint(swsRestraintTypeFixed, Array(eR), Nothing, errCode)
+        Check "right support edge: pinned (fallback, error " & errCode & ")", errCode = 0
+    End If
+
+    ' --- loading rollers (top strips at x = +/- LOAD_SPAN/2, each split in two by the hole at +/-9 mm)
+    curStep = "study 1 loads"
+    vLoadFaces = CollectTopStripFaces(LOAD_SPAN_MM / 2)
+    aTot = 0
+    For i = LBound(vLoadFaces) To UBound(vLoadFaces)
+        aTot = aTot + vLoadFaces(i).GetArea
+    Next i
+    LogMsg "   loading strip faces: " & (UBound(vLoadFaces) - LBound(vLoadFaces) + 1) & ", total area " & Format(aTot * 1000000#, "0.00") & " mm^2"
+    Check "four loading strip faces found", UBound(vLoadFaces) - LBound(vLoadFaces) + 1 = 4
+    ' The load is applied as one normal-force feature per strip face (BEND_LOAD_N / 4 = 125 N
+    ' each, 500 N in total).  Single-face selections avoid the multi-face array that the
+    ' Simulation API rejects from VBA, and the total is verified from the reaction forces.
+    curStep = "study 1 add forces"
+    For i = LBound(vLoadFaces) To UBound(vLoadFaces)
+        Set force = lbc.AddForce(swsForceTypeNormal, Array(vLoadFaces(i)), Nothing, errCode)
+        If force Is Nothing Or errCode <> 0 Then
+            Check "normal force on strip face " & (i + 1) & " created (error " & errCode & ")", False
+        Else
+            force.ForceBeginEdit
+            force.Unit = swsForceUnitN
+            force.NormalForceOrTorqueValue = BEND_LOAD_N / 4
+            errCode = force.ForceEndEdit
+            LogMsg "   normal force " & Format(BEND_LOAD_N / 4, "0.0") & " N on strip face " & (i + 1) & " (end-edit " & errCode & ")"
+        End If
+    Next i
+
+    ' --- mesh settings and convergence loop (3 -> 1 -> 2 mm; final = reported mesh)
+    curStep = "study 1 mesh/solve"
+    ConfigureMesh study
+    csvNum = FreeFile
+    Open OUT_DIR & "mesh_convergence.csv" For Output As #csvNum
+    Print #csvNum, "run,max_element_mm,min_element_mm,elements,nodes,max_von_mises_MPa,global_max_von_mises_MPa,max_displacement_mm,midspan_deflection_mm,solve_time_s"
+    sizes = Array(3#, 1#, 2#)
+    For i = 0 To 2
+        maxSize = sizes(i): minSize = maxSize / 5
+        If SolveStudy(study, maxSize, minSize, vmMax, uMax, nEl, nNd, solveS) Then
+            If i = 0 Then
+                vReact = study.Results.GetReactionForcesAndMoments(1, Nothing, swsForceUnitN, errCode)
+                If errCode = 0 And Not IsEmpty(vReact) Then
+                    LogMsg "   first solve: reaction resultant " & Format(ReactionResultant(vReact), "0.0") & " N for " & BEND_LOAD_N & " N applied"
+                End If
+            End If
+            vmGlobal = vmMax
+            vmHole = HoleRegionMaxVM(study)
+            If vmHole > 0 Then vmMax = vmHole
+            uMidRun = FaceMaxURES(study, FaceByRay(0, -mm(30), mm(4), 0, 1, 0))
+            Print #csvNum, (i + 1) & "," & maxSize & "," & minSize & "," & nEl & "," & nNd & "," & Format(vmMax, "0.00") & "," & Format(vmGlobal, "0.00") & "," & Format(uMax, "0.0000") & "," & Format(uMidRun, "0.0000") & "," & Format(solveS, "0.0")
+            LogMsg "   convergence run " & (i + 1) & ": max " & maxSize & " mm, min " & minSize & " mm -> " & nEl & " elements, " & nNd & " nodes, VM max at holes " & Format(vmMax, "0.0") & " MPa (global incl. support lines " & Format(vmGlobal, "0.0") & "), URES max " & Format(uMax, "0.0000") & " mm, mid-span " & Format(uMidRun, "0.0000") & " mm, " & Format(solveS, "0") & " s"
+        Else
+            Print #csvNum, (i + 1) & "," & maxSize & "," & minSize & ",,,,,,,"
+        End If
+    Next i
+    Close #csvNum
+    Check "final study mesh is " & MESH_MAX_MM & " mm / " & MESH_MIN_MM & " mm", maxSize = MESH_MAX_MM
+    If vmMax <= 0 Then
+        LogMsg "   !! no valid solution for study 1 - results and plots skipped"
+        Exit Sub
+    End If
+
+    ' --- results of the reported (2 mm) mesh
+    curStep = "study 1 reactions"
+    vReact = study.Results.GetReactionForcesAndMoments(1, Nothing, swsForceUnitN, errCode)
+    If errCode = 0 And Not IsEmpty(vReact) Then
+        rTot = ReactionResultant(vReact)
+        LogMsg "   reaction resultant = " & Format(rTot, "0.0") & " N (applied " & BEND_LOAD_N & " N)"
+        Check "total reaction equals the applied " & BEND_LOAD_N & " N load", Abs(rTot - BEND_LOAD_N) < 0.02 * BEND_LOAD_N
+    Else
+        LogMsg "   reaction forces not available (error " & errCode & ")"
+    End If
+    curStep = "study 1 results"
+    Dim fosMin As Double, uMid As Double, kBend As Double, eIe As Double, hSpan As Double, aSpan As Double
+    ' mid-span deflection: maximum URES on the underside piece between the loading strips
+    uMid = FaceMaxURES(study, FaceByRay(0, -mm(30), mm(4), 0, 1, 0))
+    hSpan = (SUPPORT_SPAN_MM - LOAD_SPAN_MM) / 2 / 1000#: aSpan = LOAD_SPAN_MM / 1000#
+    If uMid > 0 Then
+        kBend = BEND_LOAD_N / (uMid / 1000#)                          ' N/m
+        eIe = kBend * hSpan ^ 2 * (3 * aSpan + 2 * hSpan) / 12        ' N.m^2  (ASTM F382 A1)
+        LogMsg "   mid-span deflection = " & Format(uMid, "0.0000") & " mm (max URES " & Format(uMax, "0.0000") & " mm occurs at the overhanging plate ends)"
+        LogMsg "   ASTM F382 bending stiffness K = P/delta = " & Format(kBend / 1000#, "0.0") & " N/mm; bending structural stiffness EIe = K h^2 (3a + 2h)/12 = " & Format(eIe, "0.00") & " N.m^2 (gross-section EI = " & Format(E_PA * WIDTH_MM * THICKNESS_MM ^ 3 / 12 * 1E-12, "0.00") & " N.m^2)"
+    Else
+        LogMsg "   !! mid-span deflection not available"
+        uMid = uMax
+    End If
+    fosMin = SIG_Y_PA / 1000000# / vmMax
+    LogMsg "   max von Mises at the holes = " & Format(vmMax, "0.0") & " MPa (global " & Format(vmGlobal, "0.0") & " MPa at the support lines), max deflection = " & Format(uMax, "0.0000") & " mm, FOS(yield 880 MPa) = " & Format(fosMin, "0.00")
+    LogMsg "   analytical simply-supported deflection (gross section, no holes) = " & Format(AnalyticDeflectionMM(), "0.0000") & " mm"
+    Print #resultsCsv, "F382_4PT_BEND,four-point bending 500 N total (250 N per roller) support span 100 mm load span 20 mm," & _
+        Format(vmMax, "0.00") & "," & Format(vmMax / Sqr(3), "0.00") & "," & Format(uMax, "0.0000") & ",," & _
+        Format(SIG_Y_PA / 1000000#, "0") & "," & Format(fosMin, "0.000") & ",von Mises vs yield," & nEl & "," & nNd & "," & Format(MESH_MAX_MM, "0.0") & "," & Format(MESH_MIN_MM, "0.0") & "," & _
+        Format(BendingMomentNm(), "0.00") & "," & Format(NominalBendingStressMPa(), "0.0") & "," & Format(uMid, "0.0000") & "," & Format(kBend / 1000#, "0.00") & "," & Format(eIe, "0.000") & "," & Format(vmGlobal, "0.00")
+    Check "bending FOS > 1.0 (ASTM F382 static acceptance)", fosMin > 1#
+
+    ' --- plots
+    curStep = "study 1 plots"
+    ExportPlot study, swsResultStress, swsStress_VON, swsStrengthUnit_NewtonPerSquareMillimeter, _
+        "F382 4-point bending: von Mises stress (MPa), 500 N", "fea_bending_stress", 7, True
+    ExportPlot study, swsResultStress, swsStress_VON, swsStrengthUnit_NewtonPerSquareMillimeter, _
+        "F382 4-point bending: von Mises stress (MPa), top view", "fea_bending_stress_top", 5, False
+    ExportPlot study, swsResultDisplacement, swsDisplacement_URES, swsLinearUnitMillimeters, _
+        "F382 4-point bending: resultant displacement URES (mm)", "fea_bending_deflection", 7, True
+    ExportFOSPlot study, "F382 4-point bending: factor of safety (max von Mises / yield 880 MPa)", "fea_bending_fos"
+End Sub
+
+' ============================================================================
+' STUDY 2 - TORSION
+' ============================================================================
+Private Sub RunTorsionStudy()
+    Dim study As Object, lbc As Object, errCode As Long, vFix As Variant, vLoad As Variant
+    Dim restraint As Object, axisObj As Object
+    Dim vmMax As Double, uMax As Double, nEl As Long, nNd As Long, solveS As Double
+    Dim intMax As Double, tauMax As Double, thetaRad As Double, rCorner As Double, fosShear As Double
+    Dim gMod As Double, jTors As Double, thetaAnalytic As Double, tauAnalytic As Double, vmGlobal As Double, vmHole As Double
+    LogMsg "-- Study 2: TORSION_10Nm"
+    Set study = NewStudy("TORSION_10Nm")
+    If study Is Nothing Then Exit Sub
+    SetStudyMaterial study
+    curStep = "study 2 lbc manager"
+    Set lbc = study.LoadsAndRestraintsManager
+
+    curStep = "study 2 fixture"
+    vFix = CollectEndFaces(-LENGTH_MM / 2)
+    Check "four end faces at x = -100 found (" & (UBound(vFix) - LBound(vFix) + 1) & ")", UBound(vFix) - LBound(vFix) + 1 = 4
+    Dim k As Long, nFixed As Long
+    For k = LBound(vFix) To UBound(vFix)
+        Set restraint = lbc.AddRestraint(swsRestraintTypeFixed, Array(vFix(k)), Nothing, errCode)
+        If errCode = 0 And Not restraint Is Nothing Then nFixed = nFixed + 1
+    Next k
+    Check "fixed geometry on the four -X end faces (" & nFixed & " fixtures)", nFixed = UBound(vFix) - LBound(vFix) + 1
+
+    curStep = "study 2 torque"
+    vLoad = CollectEndFaces(LENGTH_MM / 2)
+    Check "four end faces at x = +100 found (" & (UBound(vLoad) - LBound(vLoad) + 1) & ")", UBound(vLoad) - LBound(vLoad) + 1 = 4
+    swModel.ClearSelection2 True
+    swExt.SelectByID2 "Plate_Axis_X", "AXIS", 0, 0, 0, False, 0, Nothing, 0
+    Set axisObj = swSelMgr.GetSelectedObject6(1, -1)
+    swModel.ClearSelection2 True
+    Check "reference axis Plate_Axis_X selected", Not axisObj Is Nothing
+    ' The torque is applied as a rigid remote load: the four end faces are tied rigidly
+    ' to a point on the centroidal axis at x = +100 mm and a moment Mx = TORQUE_NM is
+    ' applied there.  A rigid end section rotating about the centroid is a pure couple
+    ' (no net transverse force), which is how a torsion-test grip loads the plate.
+    Dim remote As Object
+    Set remote = lbc.AddRemoteLoad(swsRemoteLoadType_RigidLoadOrMass, Array(vLoad(0), vLoad(1), vLoad(2), vLoad(3)), swsLinearUnitMillimeters, LENGTH_MM / 2, THICKNESS_MM / 2, 0, errCode)
+    Check "rigid remote load created on the +X end faces (error " & errCode & ")", errCode = 0 And Not remote Is Nothing
+    If Not remote Is Nothing Then
+        remote.RemoteLoadBeginEdit
+        remote.MomentUnit = swsMomentUnit_NewtonMeter
+        remote.SetMomentOrRotationValues2 True, True, TORQUE_NM, False, 0, False, 0
+        remote.SetForceOrTranslationValues2 False, False, 0, False, 0, False, 0
+        errCode = remote.RemoteLoadEndEdit
+        LogMsg "   remote moment Mx = " & TORQUE_NM & " N.m at (100, 2.25, 0) mm, rigid connection to 4 end faces (end-edit " & errCode & ")"
+        Check "torque value = " & TORQUE_NM & " N.m", errCode = 0
+    End If
+
+    curStep = "study 2 mesh/solve"
+    ConfigureMesh study
+    If Not SolveStudy(study, MESH_MAX_MM, MESH_MIN_MM, vmMax, uMax, nEl, nNd, solveS) Then Exit Sub
+    If vmMax <= 0 Then
+        LogMsg "   !! no valid solution for study 2 - results and plots skipped"
+        Exit Sub
+    End If
+    LogMsg "   mesh " & MESH_MAX_MM & " / " & MESH_MIN_MM & " mm -> " & nEl & " elements, " & nNd & " nodes, solved in " & Format(solveS, "0") & " s"
+
+    curStep = "study 2 results"
+    vmGlobal = vmMax
+    vmHole = HoleRegionMaxVM(study)
+    LogMsg "   von Mises: global max " & Format(vmGlobal, "0.0") & " MPa, max on the hole faces " & Format(vmHole, "0.0") & " MPa"
+    intMax = MaxStress(study, swsStress_INT)
+    tauMax = intMax / 2
+    rCorner = Sqr((THICKNESS_MM / 2) ^ 2 + (WIDTH_MM / 2) ^ 2)
+    thetaRad = uMax / rCorner
+    fosShear = TAU_Y_PA / 1000000# / tauMax
+    ' analytical reference: rectangular section b x t, alpha/beta from Roark (b/t = 3.11)
+    gMod = E_PA / (2 * (1 + NU))
+    jTors = 0.284 * WIDTH_MM * THICKNESS_MM ^ 3
+    thetaAnalytic = TORQUE_NM * (LENGTH_MM / 1000#) / (gMod * jTors * 1E-12)
+    tauAnalytic = TORQUE_NM / (0.267 * WIDTH_MM * THICKNESS_MM ^ 2 * 1E-09) / 1000000#
+    LogMsg "   max von Mises = " & Format(vmMax, "0.0") & " MPa, max stress intensity = " & Format(intMax, "0.0") & " MPa -> max shear = " & Format(tauMax, "0.0") & " MPa"
+    LogMsg "   free-end URES max = " & Format(uMax, "0.0000") & " mm -> twist = " & Format(thetaRad * 180 / PI, "0.000") & " deg over 200 mm (analytical solid bar: " & Format(thetaAnalytic * 180 / PI, "0.000") & " deg, tau " & Format(tauAnalytic, "0.0") & " MPa)"
+    LogMsg "   FOS (shear yield 550 MPa / max shear) = " & Format(fosShear, "0.00") & "; FOS (von Mises / 880 MPa) = " & Format(SIG_Y_PA / 1000000# / vmMax, "0.00")
+    Print #resultsCsv, "TORSION_10Nm,10 N.m torque about the plate axis; -X end fixed; +X end loaded," & _
+        Format(vmMax, "0.00") & "," & Format(tauMax, "0.00") & "," & Format(uMax, "0.0000") & "," & Format(thetaRad * 180 / PI, "0.0000") & "," & _
+        Format(TAU_Y_PA / 1000000#, "0") & "," & Format(fosShear, "0.000") & ",max shear (INT/2) vs shear yield," & nEl & "," & nNd & "," & Format(MESH_MAX_MM, "0.0") & "," & Format(MESH_MIN_MM, "0.0") & "," & _
+        Format(TORQUE_NM, "0.00") & "," & Format(tauAnalytic, "0.0") & ",,,," & Format(vmGlobal, "0.00")
+    Check "torsion FOS > 1.0", fosShear > 1#
+
+    curStep = "study 2 plots"
+    ExportPlot study, swsResultStress, swsStress_INT, swsStrengthUnit_NewtonPerSquareMillimeter, _
+        "Torsion 10 N.m: stress intensity INT = 2 x max shear (MPa)", "fea_torsion_stress", 7, True
+    ExportPlot study, swsResultStress, swsStress_VON, swsStrengthUnit_NewtonPerSquareMillimeter, _
+        "Torsion 10 N.m: von Mises stress (MPa)", "fea_torsion_vonmises", 7, True
+    ExportPlot study, swsResultDisplacement, swsDisplacement_URES, swsLinearUnitMillimeters, _
+        "Torsion 10 N.m: resultant displacement URES (mm)", "fea_torsion_deflection", 7, True
+    ExportFOSPlot study, "Torsion 10 N.m: factor of safety (von Mises / yield 880 MPa)", "fea_torsion_fos"
+End Sub
+
+' ============================================================================
+' helpers - study set-up
+' ============================================================================
+Private Function NewStudy(studyName As String) As Object
+    Dim i As Long, s As Object, errCode As Long, existing As Boolean
+    For i = 0 To studyMgr.StudyCount - 1
+        Set s = studyMgr.GetStudy(i)
+        If Not s Is Nothing Then
+            If s.Name = studyName Then existing = True
+        End If
+    Next i
+    If existing Then
+        studyMgr.DeleteStudy studyName
+        LogMsg "   existing study '" & studyName & "' deleted"
+    End If
+    Set s = studyMgr.CreateNewStudy3(studyName, swsAnalysisStudyTypeStatic, 0, errCode)
+    Check "study '" & studyName & "' created (error " & errCode & ")", (Not s Is Nothing) And errCode = 0
+    If s Is Nothing Then Exit Function
+    s.StaticStudyOptions.SolverType = swsSolverTypeFFEPlus
+    studyMgr.ActiveStudy = studyMgr.StudyCount - 1
+    Set NewStudy = s
+End Function
+
+' Ti-6Al-4V with the exact project specification values, applied to the solid body
+Private Sub SetStudyMaterial(study As Object)
+    Dim solidMgr As Object, comp As Object, body As Object, mat As Object, errCode As Long, r As Long, tdep As Boolean
+    curStep = "material: solid manager"
+    Set solidMgr = study.SolidManager
+    LogMsg "   solid components: " & solidMgr.ComponentCount
+    curStep = "material: component"
+    Set comp = solidMgr.GetComponentAt(0, errCode)
+    LogMsg "   component '" & comp.ComponentName & "' bodies: " & comp.SolidBodyCount & " (error " & errCode & ")"
+    curStep = "material: body"
+    Set body = comp.GetSolidBodyAt(0, errCode)
+    LogMsg "   body '" & body.SolidBodyName & "' (error " & errCode & ")"
+    curStep = "material: get material"
+    Set mat = body.GetSolidBodyMaterial
+    If mat Is Nothing Then Set mat = body.GetDefaultMaterial
+    curStep = "material: set properties"
+    mat.MaterialUnits = swsUnitSI
+    mat.MaterialName = MAT_NAME
+    mat.SetPropertyByName2 "EX", E_PA, False
+    mat.SetPropertyByName2 "NUXY", NU, False
+    mat.SetPropertyByName2 "GXY", E_PA / (2 * (1 + NU)), False
+    mat.SetPropertyByName2 "DENS", RHO, False
+    mat.SetPropertyByName2 "SIGYLD", SIG_Y_PA, False
+    mat.SetPropertyByName2 "SIGXT", SIG_UTS_PA, False
+    curStep = "material: apply"
+    r = body.SetSolidBodyMaterial(mat)
+    curStep = "material: read back"
+    Set mat = body.GetSolidBodyMaterial
+    Dim ex As Double, nuxy As Double, sy As Double, dens As Double
+    ex = mat.GetPropertyByName2(swsUnitSI, "EX", tdep)
+    nuxy = mat.GetPropertyByName2(swsUnitSI, "NUXY", tdep)
+    sy = mat.GetPropertyByName2(swsUnitSI, "SIGYLD", tdep)
+    dens = mat.GetPropertyByName2(swsUnitSI, "DENS", tdep)
+    LogMsg "   material '" & mat.MaterialName & "': E = " & Format(ex / 1000000000#, "0.0") & " GPa, nu = " & Format(nuxy, "0.00") & _
+        ", yield = " & Format(sy / 1000000#, "0") & " MPa, density = " & Format(dens, "0") & " kg/m^3 (set result " & r & ")"
+    Check "study material E = 114 GPa", Abs(ex - E_PA) < 1000000#
+    Check "study material yield = 880 MPa", Abs(sy - SIG_Y_PA) < 1000#
+End Sub
+
+Private Sub ConfigureMesh(study As Object)
+    Dim mesh As Object
+    Set mesh = study.Mesh
+    mesh.MesherType = swsMesherTypeAlternate
+    mesh.Quality = swsMeshQualityHigh
+    mesh.MinElementsInCircle = 8
+    mesh.GrowthRatio = 1.5
+    LogMsg "   mesher: curvature-based, high quality (2nd-order tetrahedra), 8 elements per circle, growth ratio 1.5"
+End Sub
+
+' mesh with the given sizes (mm), solve, and read the maxima
+Private Function SolveStudy(study As Object, maxMM As Double, minMM As Double, vmMax As Double, uMax As Double, _
+                            nEl As Long, nNd As Long, solveS As Double) As Boolean
+    Dim errCode As Long, mesh As Object, t0 As Double
+    Set mesh = study.Mesh
+    curStep = "create mesh " & maxMM
+    errCode = study.CreateMesh(swsLinearUnitMillimeters, maxMM, minMM)
+    nEl = mesh.ElementCount: nNd = mesh.NodeCount
+    LogMsg "   mesh " & maxMM & "/" & minMM & " mm: CreateMesh -> " & errCode & ", state " & mesh.MeshState & ", elements " & nEl & ", nodes " & nNd & _
+        " (reported max/min element " & Format(mesh.MaxElementSize, "0.000") & "/" & Format(mesh.MinElementSize, "0.000") & ")"
+    If errCode <> 0 Then
+        Check "mesh created", False
+        Exit Function
+    End If
+    t0 = Timer
+    curStep = "run analysis " & maxMM
+    errCode = study.RunAnalysis
+    solveS = Timer - t0
+    curStep = "read results " & maxMM
+    Check "analysis solved (RunAnalysis error " & errCode & ")", errCode = 0
+    If errCode <> 0 Then Exit Function
+    vmMax = MaxStress(study, swsStress_VON)
+    uMax = MaxDisplacement(study, swsDisplacement_URES)
+    LogMsg "   global max von Mises " & Format(vmMax, "0.0") & " MPa at node " & lastMaxNode
+    SolveStudy = True
+End Function
+
+' Peak von Mises stress over the screw-hole faces (10 cylinders + 10 cones), i.e. the
+' physical stress concentrations, excluding the numerical singularity at the knife-edge
+' support lines.  ICWResults::GetStressForEntities returns (node, value) pairs for the
+' nodes of a face; each face is queried on its own and the per-hole maxima are logged
+' and appended to hole_stress.csv (study, hole x, cylinder max, cone max).
+Private Function HoleRegionMaxVM(study As Object) As Double
+    Dim res As Object, errCode As Long, v As Variant, x As Double, i As Long, k As Long
+    Dim fc As Object, vmax As Double, vCyl As Double, vCone As Double, nMissing As Long, csv As Integer, line As String
+    Set res = study.Results
+    csv = FreeFile
+    Open OUT_DIR & "hole_stress.csv" For Append As #csv
+    For i = 0 To 9
+        x = -81 + 18 * i
+        vCyl = 0: vCone = 0
+        For k = 0 To 1
+            If k = 0 Then
+                Set fc = FaceByRay(mm(x), mm(2), 0, 0, 0, 1)                         ' hole cylinder
+            Else
+                Set fc = FaceByRay(mm(x), mm(THICKNESS_MM - 0.5), 0, 0, 0, 1)        ' countersink cone
+            End If
+            If fc Is Nothing Then
+                nMissing = nMissing + 1
+            Else
+                v = res.GetStressForEntities(swsStress_VON, 1, Nothing, Array(fc), swsStrengthUnit_NewtonPerSquareMillimeter, errCode)
+                If errCode = 0 And Not IsEmpty(v) Then
+                    Dim j As Long, fmax As Double
+                    fmax = 0
+                    For j = LBound(v) To UBound(v) - 1 Step 2
+                        If v(j + 1) > fmax Then fmax = v(j + 1)
+                    Next j
+                    If k = 0 Then vCyl = fmax Else vCone = fmax
+                    If fmax > vmax Then vmax = fmax
+                Else
+                    LogMsg "   !! GetStressForEntities failed for hole x=" & x & " face " & k & " (error " & errCode & ")"
+                End If
+            End If
+        Next k
+        line = study.Name & "," & study.Mesh.ElementCount & "," & x & "," & Format(vCyl, "0.00") & "," & Format(vCone, "0.00")
+        Print #csv, line
+    Next i
+    Close #csv
+    LogMsg "   per-hole peak von Mises written to hole_stress.csv (" & (20 - nMissing) & " faces queried); overall hole-face max " & Format(vmax, "0.0") & " MPa"
+    HoleRegionMaxVM = vmax
+End Function
+
+' Maximum resultant displacement (mm) over the nodes of one face
+Private Function FaceMaxURES(study As Object, fc As Object) As Double
+    Dim res As Object, errCode As Long, v As Variant, i As Long, umax As Double
+    If fc Is Nothing Then Exit Function
+    Set res = study.Results
+    v = res.GetDisplacementForEntities(swsDisplacement_URES, 1, Nothing, Array(fc), swsLinearUnitMillimeters, errCode)
+    If errCode <> 0 Or IsEmpty(v) Then
+        LogMsg "   !! GetDisplacementForEntities failed (error " & errCode & ")"
+        Exit Function
+    End If
+    For i = LBound(v) To UBound(v) - 1 Step 2
+        If v(i + 1) > umax Then umax = v(i + 1)
+    Next i
+    FaceMaxURES = umax
+End Function
+
+Private Function VariantToText(v As Variant) As String
+    Dim i As Long, t As String
+    On Error Resume Next
+    For i = LBound(v) To UBound(v)
+        t = t & IIf(i > LBound(v), ", ", "") & Format(v(i), "0.####")
+    Next i
+    VariantToText = t
+End Function
+
+Private Function EdgeByRay(ox As Double, oy As Double, oz As Double, dx As Double, dy As Double, dz As Double) As Object
+    swModel.ClearSelection2 True
+    If swExt.SelectByRay(ox, oy, oz, dx, dy, dz, RAY_R, swsSelEDGES, False, 0, 0) Then
+        Set EdgeByRay = swSelMgr.GetSelectedObject6(1, -1)
+    End If
+    swModel.ClearSelection2 True
+End Function
+
+' ============================================================================
+' helpers - results
+' ============================================================================
+Private Function MaxStress(study As Object, component As Long) As Double
+    Dim res As Object, v As Variant, errCode As Long
+    Set res = study.Results
+    v = res.GetMinMaxStress(component, 0, 1, Nothing, swsStrengthUnit_NewtonPerSquareMillimeter, errCode)
+    If errCode <> 0 Or IsEmpty(v) Then
+        LogMsg "   !! GetMinMaxStress(" & component & ") error " & errCode
+        nChecksFailed = nChecksFailed + 1
+        Exit Function
+    End If
+    MaxStress = v(3)
+    lastMaxNode = v(2)
+End Function
+
+Private Function MaxDisplacement(study As Object, component As Long) As Double
+    Dim res As Object, v As Variant, errCode As Long
+    Set res = study.Results
+    v = res.GetMinMaxDisplacement(component, 1, Nothing, swsLinearUnitMillimeters, errCode)
+    If errCode <> 0 Or IsEmpty(v) Then
+        LogMsg "   !! GetMinMaxDisplacement error " & errCode
+        nChecksFailed = nChecksFailed + 1
+        Exit Function
+    End If
+    MaxDisplacement = v(3)
+End Function
+
+
+' create a fringe plot, activate it, export the graphics area as BMP (+PNG attempt)
+Private Sub ExportPlot(study As Object, resultType As Long, component As Long, units As Long, title As String, _
+                       fileBase As String, viewId As Long, showDeformed As Boolean)
+    Dim res As Object, plot As Object, errCode As Long, ok As Boolean, errs As Long, warns As Long
+    Set res = study.Results
+    Set plot = res.CreatePlot(resultType, component, units, False, errCode)
+    If plot Is Nothing Or errCode <> 0 Then
+        LogMsg "   !! CreatePlot(" & resultType & "," & component & ") error " & errCode
+        nChecksFailed = nChecksFailed + 1
+        Exit Sub
+    End If
+    If resultType = swsResultDisplacement Then
+        ' the unit code of displacement plots does not follow swsLinearUnit_e: pick the code
+        ' whose plot maximum matches the millimetre value returned by GetMinMaxDisplacement
+        Dim target As Double, v As Variant, u As Long
+        target = MaxDisplacement(study, component)
+        For u = 0 To 10
+            plot.SetComponentUnitAndValueByElem component, u, False
+            v = plot.GetMinMaxResultValues(errCode)
+            If errCode = 0 And Not IsEmpty(v) Then
+                If Abs(v(UBound(v)) - target) < 0.001 * target Then
+                    LogMsg "   displacement plot unit code " & u & " = mm (plot max " & Format(v(UBound(v)), "0.0000") & ")"
+                    Exit For
+                End If
+            End If
+        Next u
+    End If
+    plot.SetPlotTitle title
+    If showDeformed Then plot.ShowDeformedPlot True, swsDeformAutomatic, 0, True
+    plot.ActivatePlot
+    ShowViewAndCapture viewId, fileBase
+    LogMsg "   plot exported: " & fileBase & " (" & title & ")"
+End Sub
+
+Private Sub ExportFOSPlot(study As Object, title As String, fileBase As String)
+    Dim res As Object, plot As Object, errCode As Long
+    Set res = study.Results
+    Set plot = res.CreatePlot(swsResultFactorOfSafety, 0, 0, False, errCode)
+    If plot Is Nothing Or errCode <> 0 Then
+        LogMsg "   FOS plot via CreatePlot failed (error " & errCode & "), trying SetFOSPlot"
+        Set plot = res.CreatePlot(swsResultStress, swsStress_VON, swsStrengthUnit_NewtonPerSquareMillimeter, False, errCode)
+        If Not plot Is Nothing Then plot.SetFOSPlot True
+    End If
+    If plot Is Nothing Then
+        LogMsg "   !! no FOS plot could be created"
+        nChecksFailed = nChecksFailed + 1
+        Exit Sub
+    End If
+    plot.SetPlotTitle title
+    plot.ActivatePlot
+    ShowViewAndCapture 5, fileBase
+    LogMsg "   plot exported: " & fileBase & " (" & title & ")"
+End Sub
+
+Private Sub ShowViewAndCapture(viewId As Long, fileBase As String)
+    Dim ok As Boolean, errs As Long, warns As Long
+    If viewId = 5 Then
+        swModel.ShowNamedView2 "*Top", 5
+    Else
+        swModel.ShowNamedView2 "*Isometric", 7
+    End If
+    swModel.ViewZoomtofit2
+    swModel.GraphicsRedraw2
+    ok = swModel.SaveBMP(OUT_DIR & fileBase & ".bmp", 1800, IIf(viewId = 5, 500, 900))
+    ok = swExt.SaveAs3(OUT_DIR & fileBase & ".png", swSaveAsCurrentVersion, swSaveAsOptions_Silent, Nothing, Nothing, errs, warns)
+End Sub
+
+' ============================================================================
+' helpers - geometry selection (ray casts, view independent)
+' ============================================================================
+Private Function FaceByRay(ox As Double, oy As Double, oz As Double, dx As Double, dy As Double, dz As Double) As Object
+    swModel.ClearSelection2 True
+    If swExt.SelectByRay(ox, oy, oz, dx, dy, dz, RAY_R, swSelFACES, False, 0, 0) Then
+        Set FaceByRay = swSelMgr.GetSelectedObject6(1, -1)
+    End If
+    swModel.ClearSelection2 True
+End Function
+
+' the loading strip at +/-xc on the top face is split in two by the screw hole: pick both halves on both sides
+Private Function CollectTopStripFaces(xc As Double) As Variant
+    Dim n As Long, xs As Variant, zs As Variant, i As Long, j As Long, fc As Object
+    Dim out() As Variant
+    xs = Array(-xc, xc): zs = Array(-4#, 4#)
+    n = 0
+    For i = 0 To 1
+        For j = 0 To 1
+            Set fc = FaceByRay(mm(xs(i)), mm(30), mm(zs(j)), 0, -1, 0)
+            If Not fc Is Nothing Then
+                If Abs((FaceBoxSpanX(fc) - 1#)) < 0.01 Then
+                    ReDim Preserve out(0 To n)
+                    Set out(n) = fc
+                    n = n + 1
+                Else
+                    LogMsg "   !! face at x=" & xs(i) & " z=" & zs(j) & " is not a 1 mm strip (x-span " & Format(FaceBoxSpanX(fc), "0.00") & " mm)"
+                End If
+            End If
+        Next j
+    Next i
+    CollectTopStripFaces = out
+End Function
+
+' end region at x = xEnd: end face (y 2..2.5), bottom chamfer, and the two halves of the top chamfer
+Private Function CollectEndFaces(xEnd As Double) As Variant
+    Dim out() As Variant, n As Long, fc As Object, sgnX As Double, k As Long
+    Dim oy As Variant, oz As Variant
+    sgnX = IIf(xEnd < 0, -1, 1)
+    oy = Array(THICKNESS_MM / 2, 1#, THICKNESS_MM - 1, THICKNESS_MM - 1)
+    oz = Array(0#, 0#, 4#, -4#)
+    n = 0
+    For k = 0 To 3
+        Set fc = FaceByRay(mm(xEnd + sgnX * 20), mm(oy(k)), mm(oz(k)), -sgnX, 0, 0)
+        If Not fc Is Nothing Then
+            ReDim Preserve out(0 To n)
+            Set out(n) = fc
+            n = n + 1
+        End If
+    Next k
+    CollectEndFaces = out
+End Function
+
+Private Function FaceBoxSpanX(fc As Object) As Double
+    Dim b As Variant
+    b = fc.GetBox
+    FaceBoxSpanX = (b(3) - b(0)) * 1000
+End Function
+
+Private Function FaceAreaMM2(fc As Object) As String
+    If fc Is Nothing Then
+        FaceAreaMM2 = "n/a"
+    Else
+        FaceAreaMM2 = Format(fc.GetArea * 1000000#, "0.00")
+    End If
+End Function
+
+' ============================================================================
+' helpers - analytical references and CSV
+' ============================================================================
+' GetReactionForcesAndMoments returns one record per node of the restrained entities:
+' (node number, Fx, Fy, Fz, Fres, Mx, My, Mz, Mres).  Sum the components over all nodes.
+Private Function ReactionResultant(v As Variant) As Double
+    Dim i As Long, fx As Double, fy As Double, fz As Double, n As Long
+    On Error Resume Next
+    n = UBound(v) - LBound(v) + 1
+    For i = LBound(v) To UBound(v) - 8 Step 9
+        fx = fx + v(i + 1): fy = fy + v(i + 2): fz = fz + v(i + 3)
+    Next i
+    LogMsg "   reaction sum over " & (n \ 9) & " restrained nodes: Fx = " & Format(fx, "0.0") & " N, Fy = " & Format(fy, "0.0") & " N, Fz = " & Format(fz, "0.0") & " N"
+    ReactionResultant = Sqr(fx ^ 2 + fy ^ 2 + fz ^ 2)
+End Function
+
+' mid-span deflection of a simply supported beam under two symmetric loads F at distance a
+' from the supports: F a (3L^2 - 4a^2) / (24 EI), gross rectangular section
+Private Function AnalyticDeflectionMM() As Double
+    Dim F As Double, a As Double, L As Double, I As Double
+    F = BEND_LOAD_N / 2: a = (SUPPORT_SPAN_MM - LOAD_SPAN_MM) / 2 / 1000#: L = SUPPORT_SPAN_MM / 1000#
+    I = WIDTH_MM * THICKNESS_MM ^ 3 / 12 * 1E-12
+    AnalyticDeflectionMM = F * a * (3 * L ^ 2 - 4 * a ^ 2) / (24 * E_PA * I) * 1000#
+End Function
+' F382: M = P h / 2 with P = total load, h = (support span - load span)/2
+Private Function BendingMomentNm() As Double
+    BendingMomentNm = BEND_LOAD_N * ((SUPPORT_SPAN_MM - LOAD_SPAN_MM) / 2 / 1000#) / 2
+End Function
+
+' nominal bending stress on the gross rectangular section (M / (W T^2 / 6))
+Private Function NominalBendingStressMPa() As Double
+    NominalBendingStressMPa = BendingMomentNm() / (WIDTH_MM * THICKNESS_MM ^ 2 / 6 * 1E-09) / 1000000#
+End Function
+
+Private Sub OpenResultsCsv()
+    resultsCsv = FreeFile
+    Open OUT_DIR & "fea_results.csv" For Output As #resultsCsv
+    Print #resultsCsv, "study,load_case,max_von_mises_MPa,max_shear_MPa,max_displacement_mm,angular_deflection_deg,strength_limit_MPa,FOS,FOS_basis,elements,nodes,mesh_max_mm,mesh_min_mm,applied_moment_or_torque_Nm,nominal_stress_MPa,midspan_deflection_mm,bending_stiffness_N_per_mm,structural_stiffness_EIe_Nm2,global_max_von_mises_MPa"
+    Dim hcsv As Integer
+    hcsv = FreeFile
+    Open OUT_DIR & "hole_stress.csv" For Output As #hcsv
+    Print #hcsv, "study,elements,hole_x_mm,max_von_mises_cylinder_MPa,max_von_mises_cone_MPa"
+    Close #hcsv
+End Sub
+
+Private Function mm(ByVal v As Double) As Double
+    mm = v / 1000#
+End Function
+
+Private Sub OpenLog()
+    Dim f As Integer
+    f = FreeFile
+    Open OUT_DIR & LOG_FILE For Output As #f     ' truncate
+    Close #f
+End Sub
+
+Private Sub CloseLog()
+End Sub
+
+Private Sub LogMsg(msg As String)
+    ' one open/append/close per line so that the log survives an abnormal termination
+    Dim f As Integer
+    f = FreeFile
+    Open OUT_DIR & LOG_FILE For Append As #f
+    Print #f, Format(Now, "hh:nn:ss") & "  " & msg
+    Close #f
+End Sub
+
+Private Sub Check(what As String, passed As Boolean)
+    If passed Then
+        LogMsg "   [PASS] " & what
+    Else
+        LogMsg "   [FAIL] " & what
+        nChecksFailed = nChecksFailed + 1
+    End If
+End Sub
