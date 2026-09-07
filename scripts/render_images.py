@@ -120,6 +120,38 @@ def detail(src, dst, centre, size=(1600, 1000)):
     left = int(min(max(cx - W / 2, 0), im.width - W)); top = int(min(max(cy - H / 2, 0), im.height - H))
     im.crop((left, top, left + W, top + H)).save(dst, optimize=True)
 
+def hero_studio(src, dst, size=(1600, 1000), span=0.56, centre=(0.5, 0.5)):
+    """product-shot hero: a close crop of the high-resolution render (the plate runs off both sides of the
+    frame) on a soft studio gradient with a drop shadow, so the card is not mostly empty white"""
+    from PIL import ImageFilter
+    W, H = size
+    im = Image.open(src).convert("RGB")
+    lum = im.convert("L")
+    mask = lum.point(lambda v: 255 if v < 242 else 0)
+    x0, y0, x1, y1 = mask.getbbox()
+    ww = int(span * (x1 - x0)); wh = int(ww * H / W)
+    cx, cy = x0 + centre[0] * (x1 - x0), y0 + centre[1] * (y1 - y0)
+    left = int(min(max(cx - ww / 2, 0), im.width - ww)); top = int(min(max(cy - wh / 2, 0), im.height - wh))
+    box = (left, top, left + ww, top + wh)
+    plate = im.crop(box).resize(size, Image.LANCZOS)
+    # soft alpha from luminance so the anti-aliased edge blends instead of leaving a white fringe
+    a = lum.crop(box).resize(size, Image.LANCZOS).point(lambda v: 255 if v < 236 else max(0, min(255, int((250 - v) * 255 / 14))))
+    # studio sweep: light at the top, a little darker towards the bottom, slight warm-neutral tint
+    bg = Image.new("RGB", size)
+    px = bg.load()
+    for y in range(H):
+        t = y / (H - 1)
+        c = (int(247 - 26 * t), int(247 - 26 * t), int(244 - 26 * t))
+        for x in range(W): px[x, y] = c
+    # drop shadow: blurred silhouette, offset down and slightly right
+    sh = a.filter(ImageFilter.GaussianBlur(radius=28))
+    shadow = Image.new("RGB", size, (60, 62, 66))
+    sh_layer = Image.new("L", size, 0); sh_layer.paste(sh, (0, 52))      # vertical offset only: the silhouette is cut by the frame, a sideways shift would show its edge
+    sh_layer = sh_layer.point(lambda v: int(v * 0.36))
+    bg.paste(shadow, (0, 0), sh_layer)
+    bg.paste(plate, (0, 0), a)
+    bg.save(dst, optimize=True)
+
 def set_appearance(m, rgba):
     m.MaterialPropertyValues = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, rgba)
 
@@ -140,7 +172,9 @@ def render_part(sw, variants_only=False):
     view(m, nv, vid, rot);            compose(snap(m, "plate_iso", 4800, 3000), os.path.join(OUT, "plate_iso.png"))
     view(m, "*Top", 5);               compose(snap(m, "plate_top", 4800, 2400), os.path.join(OUT, "plate_top.png"))
     view(m, "*Front", 1);             compose(snap(m, "plate_front", 4800, 2400), os.path.join(OUT, "plate_front.png"))
-    view(m, nv, vid, rot, scale=1.0); detail(snap(m, "plate_hole_detail", 7200, 4500), os.path.join(OUT, "plate_hole_detail.png"), (0.19, 0.22))
+    view(m, nv, vid, rot, scale=1.0); raw = snap(m, "plate_hole_detail", 7200, 4500)
+    detail(raw, os.path.join(OUT, "plate_hole_detail.png"), (0.19, 0.22))
+    hero_studio(raw, os.path.join(OUT, "plate_hero.png"))                 # website card cover
     sw.CloseDoc(m.GetTitle)
 
 def render_asm(sw):
