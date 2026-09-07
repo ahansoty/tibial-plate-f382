@@ -120,9 +120,9 @@ def detail(src, dst, centre, size=(1600, 1000)):
     left = int(min(max(cx - W / 2, 0), im.width - W)); top = int(min(max(cy - H / 2, 0), im.height - H))
     im.crop((left, top, left + W, top + H)).save(dst, optimize=True)
 
-def hero_studio(src, dst, size=(1600, 1000), span=0.56, centre=(0.5, 0.5)):
-    """product-shot hero: a close crop of the high-resolution render (the plate runs off both sides of the
-    frame) on a soft studio gradient with a drop shadow, so the card is not mostly empty white"""
+def hero_studio(src, dst, size=(1600, 1000), span=1.06, centre=(0.5, 0.5)):
+    """product-shot hero: the high-resolution render framed so the whole plate spans the width (span > 1 keeps
+    the ends inside the frame) on a soft studio gradient with a drop shadow, so the card is not mostly empty white"""
     from PIL import ImageFilter
     W, H = size
     im = Image.open(src).convert("RGB")
