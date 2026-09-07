@@ -37,7 +37,10 @@ scripts/
   sw_health.py                  checks/restarts the SOLIDWORKS session (VBA host and Simulation add-in)
   build_healing_model.m         builds, saves and simulates healing_model.slx with the add_block API
   plot_simulink.py              re-plots the Simulink results
-  post_fea.py, render_images.py bitmap → PNG conversion, documentation renders of the part and assembly
+  post_fea.py                   bitmap → PNG conversion of the macro exports, CSV checks
+  render_images.py              documentation images: white-viewport SOLIDWORKS renders of the part and assembly,
+                                Simulation plots re-composed with a typeset caption and legend (Segoe UI)
+  export_diagram.m              re-exports simulink_block_diagram.png from the model at 220 dpi
   build_report.py               generates output/report.docx (python-docx)
   make_swp2.py, ovba_compress.py, make_swp.py, dump_swp.py
                                 build genuine binary .swp macro files from the .swb sources
@@ -52,8 +55,8 @@ Requirements: SOLIDWORKS 2025 with the Simulation add-in, MATLAB R2026a with Sim
 
 1. Edit the `OUT_DIR` constant at the top of the three macros (and the paths at the top of the scripts) if the project is not at `C:\Users\ahans\tibial-plate-f382`.
 2. In SOLIDWORKS: Tools > Macro > Run, in this order: `plate_macro`, `assembly_macro`, `fea_macro` (module `<name>1`, procedure `main`). Or from a shell: `python scripts/swrun.py output/plate_macro.swb plate_macro1 main output/plate_build_log.txt`. Each macro writes a timestamped log with PASS/FAIL self-checks.
-3. `python scripts/post_fea.py` converts the exported bitmaps and checks the CSVs; `python scripts/render_images.py` renders the documentation images.
-4. MATLAB: `run scripts/build_healing_model.m` (batch mode works: `matlab -batch "cd scripts; build_healing_model"`), then `python scripts/plot_simulink.py`.
+3. `python scripts/post_fea.py` converts the exported bitmaps and checks the CSVs; `python scripts/render_images.py all` renders the documentation images (part, assembly and Simulation plots).
+4. MATLAB: `run scripts/build_healing_model.m` (batch mode works: `matlab -batch "cd scripts; build_healing_model"`), then `matlab -batch "cd scripts; export_diagram"` and `python scripts/plot_simulink.py`.
 5. `python scripts/build_report.py` regenerates the report from the result files.
 
 The `.swb` files are the plain-text VBA sources that were executed; the `.swp` files are the same macros in SOLIDWORKS' binary project format (built by `scripts/make_swp2.py`). Both run from Tools > Macro > Run.
@@ -65,4 +68,4 @@ The `.swb` files are the plain-text VBA sources that were executed; the `.swp` f
 - The Simulink chain (load / total stiffness → deflection → strain via 3T/L_w² → stress via E) keeps every block from the specification and adds one gain so the output is dimensionally a stress. Plate stiffness 1.2 × 10⁶ N/m = 12EI/L_w³ with L_w = 49.5 mm.
 - All SOLIDWORKS API findings that changed the approach (reserved names, cut-feature flags, view-dependent picks, material-database registration, Simulation API argument marshalling, add-in reload, `.swp` container format) are listed in `output/blockers.md`.
 
-Images exported from SOLIDWORKS carry the Student Edition watermark.
+The SOLIDWORKS images are rendered on a plain white viewport with the F382 roller split lines hidden; the Simulation plots are exported without the built-in chart and re-composed with a legend drawn from the plot's own range on the same rainbow scale (the factor-of-safety plots cap the displayed range at 10).

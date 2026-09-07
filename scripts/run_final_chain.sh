@@ -8,7 +8,7 @@ timeout 3000 python -u swrun.py "C:\Users\ahans\tibial-plate-f382\output\fea_mac
 python post_fea.py 2>&1 | tail -4
 cat ../output/hole_stress.csv
 echo "=== renders ==="
-timeout 600 python -u render_images.py 2>&1 | tail -12
+timeout 600 python -u render_images.py all 2>&1 | tail -12
 echo "=== swp generation + execution test ==="
 python make_swp.py ../output/fea_macro.swb ../output/fea_macro.swp fea_macro1
 python make_swp.py ../output/assembly_macro.swb ../output/assembly_macro.swp assembly_macro1

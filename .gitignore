@@ -27,3 +27,6 @@ __pycache__/
 # agent task brief (not part of the project)
 goal.md
 findings.md
+
+# high-resolution raw bitmaps behind the documentation images (scripts/render_v2.py)
+output/_raw/

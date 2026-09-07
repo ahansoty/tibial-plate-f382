@@ -306,7 +306,7 @@ para("A curvature-based mesher with high-quality (10-node, second-order) tetrahe
      "3, 2 and 1 mm (minimum size = maximum/5) and compares the peak von Mises stress and the maximum deflection. "
      "The 2 mm / 0.4 mm mesh specified for the study is the reported mesh; the 1 mm run is used to confirm that the "
      "peak stress has converged. The same settings are used for the torsion study.")
-figure("plate_top.png", "Top view of the plate showing the split-line roller strips at ±10 mm (loading) and the hole pattern; the strips at ±50 mm on the underside carry the supports.", 16)
+figure("plate_top.png", "Top view of the plate: ten Ø4.5 mm locking holes at 18 mm pitch with their countersinks, and the relief channel along the axis. The F382 roller strips at ±10 mm (top) and ±50 mm (underside) are split lines and are hidden in the documentation views.", 16)
 
 # ------------------------------------------------------------------ 5 results
 h("5. FEA Results", 1)
