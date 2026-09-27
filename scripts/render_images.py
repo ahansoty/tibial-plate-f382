@@ -129,13 +129,16 @@ def hero_studio(src, dst, size=(1600, 1000), span=1.16, centre=(0.5, 0.5)):
     lum = im.convert("L")
     mask = lum.point(lambda v: 255 if v < 242 else 0)
     x0, y0, x1, y1 = mask.getbbox()
-    ww = int(span * (x1 - x0)); wh = int(ww * H / W)
+    ww = int(span * (x1 - x0)); wh = min(im.height, int(ww * H / W))     # a canvas taller than the render is padded with gradient
     cx, cy = x0 + centre[0] * (x1 - x0), y0 + centre[1] * (y1 - y0)
     left = int(min(max(cx - ww / 2, 0), im.width - ww)); top = int(min(max(cy - wh / 2, 0), im.height - wh))
     box = (left, top, left + ww, top + wh)
-    plate = im.crop(box).resize(size, Image.LANCZOS)
+    ph = max(1, round(wh * W / ww)); py = (H - ph) // 2                     # plate strip scaled to the canvas width, centred vertically
+    strip = im.crop(box).resize((W, ph), Image.LANCZOS)
+    plate = Image.new("RGB", size, "white"); plate.paste(strip, (0, py))
     # soft alpha from luminance so the anti-aliased edge blends instead of leaving a white fringe
-    a = lum.crop(box).resize(size, Image.LANCZOS).point(lambda v: 255 if v < 236 else max(0, min(255, int((250 - v) * 255 / 14))))
+    a_strip = lum.crop(box).resize((W, ph), Image.LANCZOS).point(lambda v: 255 if v < 236 else max(0, min(255, int((250 - v) * 255 / 14))))
+    a = Image.new("L", size, 0); a.paste(a_strip, (0, py))
     # studio sweep: light at the top, a little darker towards the bottom, slight warm-neutral tint
     bg = Image.new("RGB", size)
     px = bg.load()
