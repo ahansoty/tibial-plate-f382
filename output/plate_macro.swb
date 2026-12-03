@@ -53,7 +53,7 @@ Const SUPPORT_SPAN_MM As Double = 100
 Const LOAD_SPAN_MM As Double = 20
 Const ROLLER_CONTACT_MM As Double = 1
 
-Const OUT_DIR As String = "C:\Users\ahans\tibial-plate-f382\output\"
+Const OUT_DIR As String = "C:\tibial-plate-f382\output\"
 Const PART_FILE As String = "plate.SLDPRT"
 Const MAT_DB As String = "tibial_plate_materials.sldmat"
 Const MAT_NAME As String = "Ti-6Al-4V Grade 5 (ASTM B265)"

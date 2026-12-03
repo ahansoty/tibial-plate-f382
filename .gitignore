@@ -5,28 +5,34 @@ output/*.gsz
 output/*BenchMark-Solver.txt
 output/PerformanceLog.txt
 
+# run logs written by the macros and the Simulink build
+output/*_build_log.txt
+output/simulink_block_inventory.txt
+
 # SOLIDWORKS lock / temp files
 output/~$*
 **/~$*
 
 # raw bitmap exports (converted to PNG by scripts/post_fea.py)
 *.bmp
+output/_raw/
 
 # MATLAB / Simulink caches
 *.slxc
 slprj/
 *.autosave
 
-# exploratory probes and one-off diagnostics kept locally only
-scripts/_scratch/
-
-# python
-__pycache__/
-*.pyc
-
-# agent task brief (not part of the project)
+# local notes and scratch work
 goal.md
 findings.md
+scripts/_scratch/
 
-# high-resolution raw bitmaps behind the documentation images (scripts/render_v2.py)
-output/_raw/
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/

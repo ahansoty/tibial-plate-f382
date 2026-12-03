@@ -37,7 +37,7 @@ Const HOLE_SPACING_MM As Double = 18
 Const SCREW_HOLE_A As Long = 2       ' x = +/-27 mm
 Const SCREW_HOLE_B As Long = 3       ' x = +/-45 mm
 
-Const OUT_DIR As String = "C:\Users\ahans\tibial-plate-f382\output\"
+Const OUT_DIR As String = "C:\tibial-plate-f382\output\"
 Const PLATE_FILE As String = "plate.SLDPRT"
 Const BONE_FILE As String = "tibia_bone.SLDPRT"
 Const SCREW_FILE As String = "locking_screw.SLDPRT"

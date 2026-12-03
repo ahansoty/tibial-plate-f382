@@ -15,7 +15,7 @@
 %   sigma(t)   = E * eps(t)                         plate stress [Pa]
 %   k_bone(t)  = 0.3 * 3.5e6 / (1 + exp(-0.8*(t-6)))  sigmoid callus stiffening [N/m]
 
-outDir = 'C:\Users\ahans\tibial-plate-f382\output';
+outDir = fullfile(fileparts(fileparts(mfilename('fullpath'))), 'output');
 mdl    = 'healing_model';
 logf   = fopen(fullfile(outDir, 'simulink_build_log.txt'), 'w');
 L      = @(varargin) fprintf(logf, '%s  %s\n', datestr(now, 'HH:MM:SS'), sprintf(varargin{:}));

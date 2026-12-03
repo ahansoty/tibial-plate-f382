@@ -12,7 +12,7 @@ import win32com.client, pythoncom
 from win32com.client import VARIANT
 from PIL import Image, ImageDraw, ImageFont, ImageChops
 
-OUT = r"C:\Users\ahans\tibial-plate-f382\output"
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "output")
 RAW = os.path.join(OUT, "_raw"); os.makedirs(RAW, exist_ok=True)
 NOTHING = VARIANT(pythoncom.VT_DISPATCH, None)
 def L(): return VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
@@ -305,7 +305,7 @@ def render_fea(sw):
             pn = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_BSTR, ""); plot.GetPlotName(pn); pn = pn.value
             opts = list(res.GetPlotDisplayOptions(pn, L())); vmin, vmax = opts[-2], opts[-1]
             if cap_max is not None and vmax > cap_max:
-                opts[5] = 1; opts[-1] = cap_max                # flag 5 = user-defined maximum (probe: scripts/_scratch/probe_fos_range.py)
+                opts[5] = 1; opts[-1] = cap_max                # flag 5 = user-defined maximum
                 rc = res.SetPlotDisplayOptions(pn, VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, opts))
                 opts2 = list(res.GetPlotDisplayOptions(pn, L())); print("  range cap", fname, rc, opts2); vmax = opts2[-1]
             m.ShowNamedView2("*Top" if vw == "top" else "*Isometric", 5 if vw == "top" else 7)

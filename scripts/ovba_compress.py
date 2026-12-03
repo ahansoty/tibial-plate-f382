@@ -69,7 +69,7 @@ if __name__ == "__main__":
     import sys
     sys.path.insert(0, ".")
     from dump_swp import decompress
-    for f in [r"..\output\plate_macro.swb", r"..\output\assembly_macro.swb", r"..\output\fea_macro.swb", "swb_test.swb"]:
+    for f in [r"..\output\plate_macro.swb", r"..\output\assembly_macro.swb", r"..\output\fea_macro.swb"]:
         d = open(f, "rb").read().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
         c = compress(d)
         back = decompress(c)

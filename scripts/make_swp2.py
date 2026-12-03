@@ -1,5 +1,5 @@
 """make_swp2.py - .swp builder templated on a .swp written by this SOLIDWORKS version."""
-import os, struct, sys, uuid, glob, re
+import os, struct, sys, tempfile, uuid, glob, re
 import olefile, pythoncom
 from win32com import storagecon
 from make_swp import pad_source_for_compression, rec, build_projectwm, write_stream, copy_tree, STGM
@@ -7,7 +7,7 @@ from ovba_compress import compress
 from dump_swp import decompress
 
 def newest_sw_template():
-    cands = glob.glob(r"C:\Users\ahans\AppData\Local\Temp\swx*\Setup.swp")
+    cands = glob.glob(os.path.join(tempfile.gettempdir(), "swx*", "Setup.swp"))
     return max(cands, key=os.path.getmtime)
 
 def build_dir(project_name, modules, version, thislib_offset):

@@ -10,7 +10,7 @@ from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Cm, Pt, RGBColor
 
-OUT = r"C:\Users\ahans\tibial-plate-f382\output"
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "output")
 P = lambda *a: os.path.join(OUT, *a)
 
 # ------------------------------------------------------------------ data
@@ -247,7 +247,7 @@ para("The plate is built from scratch by plate_macro.swb (SOLIDWORKS VBA, run th
      "writes the global variables, sketches and extrudes the base body, and then adds every feature with its "
      "dimensions linked to the variables. Each feature is verified by probing the finished solid with ray casts "
      "(face type, position and extent) and by comparing the solid volume with an analytical estimate; the checks are "
-     "recorded in plate_build_log.txt and summarised in plate_checklist.md.")
+     "recorded in plate_build_log.txt.")
 tcap("Feature tree of plate.SLDPRT.")
 table(["Feature", "Type", "Definition"], [
     ["Plate_Profile / Plate_Base", "sketch + boss-extrude", "centre rectangle LENGTH × WIDTH extruded PLATE_THICKNESS"],
@@ -497,13 +497,12 @@ for i, rtxt in enumerate(refs, 1):
 h("Appendix A – Deliverable files", 1)
 tcap("Files in the output folder.")
 table(["File", "Content"], [
-    ["plate_macro.swb / .swp", "VBA macro that builds plate.SLDPRT (parametric, self-verifying)"],
-    ["plate.SLDPRT, tibial_plate_materials.sldmat, plate_checklist.md, plate_build_log.txt", "plate part, project material database, verification checklist and log"],
-    ["assembly_macro.swb / .swp", "VBA macro that builds tibia_bone.SLDPRT, locking_screw.SLDPRT and tibia_assembly.SLDASM"],
-    ["fea_macro.swb / .swp", "Simulation macro: studies F382_4PT_BEND and TORSION_10Nm, mesh convergence, plots and CSV logs (studies saved in plate.SLDPRT)"],
-    ["mesh_convergence.csv, fea_results.csv, fea_*.png, fea_build_log.txt", "FEA data, images and log"],
+    ["plate_macro.swb", "VBA macro that builds plate.SLDPRT (parametric, self-verifying)"],
+    ["plate.SLDPRT, tibial_plate_materials.sldmat", "plate part and project material database"],
+    ["assembly_macro.swb", "VBA macro that builds tibia_bone.SLDPRT, locking_screw.SLDPRT and tibia_assembly.SLDASM"],
+    ["fea_macro.swb", "Simulation macro: studies F382_4PT_BEND and TORSION_10Nm, mesh convergence, plots and CSV logs (studies saved in plate.SLDPRT)"],
+    ["mesh_convergence.csv, fea_results.csv, hole_stress.csv, fea_*.png", "FEA data and images"],
     ["healing_model.slx, simulink_block_diagram.md/.png, simulink_results.csv, simulink_stress_vs_time.png", "Simulink model, documentation and results"],
-    ["blockers.md", "log of tool limitations, workarounds and engineering decisions"],
     ["report.docx", "this report"],
 ], widths=[7.0, 9.2])
 

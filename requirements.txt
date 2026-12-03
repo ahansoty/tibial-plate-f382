@@ -1,0 +1,6 @@
+pywin32
+psutil
+olefile
+Pillow
+matplotlib
+python-docx

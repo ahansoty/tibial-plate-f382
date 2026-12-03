@@ -36,7 +36,7 @@
 ' ============================================================================
 Option Explicit
 
-Const OUT_DIR As String = "C:\Users\ahans\tibial-plate-f382\output\"
+Const OUT_DIR As String = "C:\tibial-plate-f382\output\"
 Const PART_FILE As String = "plate.SLDPRT"
 Const LOG_FILE As String = "fea_build_log.txt"
 Const SIM_DLL As String = "C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\Simulation\cosworks.dll"

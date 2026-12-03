@@ -2,7 +2,7 @@
 import csv, glob, os, sys
 from PIL import Image
 
-OUT = r"C:\Users\ahans\tibial-plate-f382\output"
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "output")
 
 def convert_bitmaps():
     for b in sorted(glob.glob(os.path.join(OUT, "*.bmp"))):

@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 matplotlib.rcParams.update({"font.family": "Segoe UI", "font.size": 12, "axes.titlesize": 14, "axes.labelsize": 13,
                             "xtick.labelsize": 11, "ytick.labelsize": 11, "axes.titleweight": "normal"})
 
-OUT = r"C:\Users\ahans\tibial-plate-f382\output"
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "output")
 rows = list(csv.DictReader(open(os.path.join(OUT, "simulink_results.csv"))))
 t = [float(r["time_weeks"]) for r in rows]
 sigma = [float(r["plate_stress_MPa"]) for r in rows]

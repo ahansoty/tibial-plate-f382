@@ -1,6 +1,6 @@
 % export_diagram.m - re-export the Simulink block diagram with larger, cleaner fonts
 mdl = 'healing_model';
-outDir = 'C:\Users\ahans\tibial-plate-f382\output';
+outDir = fullfile(fileparts(fileparts(mfilename('fullpath'))), 'output');
 load_system(fullfile(outDir, [mdl '.slx']));
 blks = find_system(mdl, 'SearchDepth', 1, 'Type', 'Block');
 for i = 1:numel(blks)

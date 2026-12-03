@@ -3,7 +3,6 @@
 **Model file:** `output/healing_model.slx` (built programmatically by `scripts/build_healing_model.m` with the `add_block` / `add_line` API, MATLAB R2026a)
 **Rendered diagram:** `output/simulink_block_diagram.png`
 **Simulation output:** `output/simulink_stress_vs_time.png`, `output/simulink_results.csv`
-**Build log:** `output/simulink_build_log.txt`
 
 ## 1. Purpose
 
