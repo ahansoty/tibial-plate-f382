@@ -39,7 +39,7 @@ Material (project specification): Ti-6Al-4V, E = 114 GPa, ν = 0.34, σy = 880 M
 | ASTM F382 four-point bending | support span 100 mm, loading span 20 mm, P = 500 N (M = 10 N·m) | 509.5 MPa von Mises at the hole nearest the loading roller (x = −9 mm) | **1.73** vs σy = 880 MPa | mid-span 1.004 mm; K = 498 N/mm, EIₑ = 9.30 N·m² |
 | Torsion | 10 N·m rigid remote moment about the plate axis, opposite end fixed | 467 MPa stress intensity (233 MPa max shear, 404 MPa von Mises) | **1.88** vs σy = 880 MPa (Tresca) | 10.3° over 200 mm |
 
-The torsion factor of safety is yield-based, on the Tresca criterion: the stress intensity (2 × maximum shear) of 467 MPa against the 880 MPa yield strength gives 880 / 467 = 1.88. Equivalently, the 233 MPa maximum shear is compared with a Tresca shear yield of 440 MPa (0.5 × 880 MPa). An earlier revision quoted 2.36, which compared the maximum shear with 550 MPa. That value is the ultimate shear strength of Ti-6Al-4V, not a yield strength.
+The torsion factor of safety is yield-based, on the Tresca criterion: the stress intensity (2 × maximum shear) of 467 MPa against the 880 MPa yield strength gives 880 / 467 = 1.88. Equivalently, the 233 MPa maximum shear is compared with a Tresca shear yield of 440 MPa (0.5 × 880 MPa).
 
 ![Von Mises stress under the ASTM F382 four-point-bend load](output/fea_bending_stress.png)
 
