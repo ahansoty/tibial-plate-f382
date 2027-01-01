@@ -208,7 +208,7 @@ PLOTS = [
     ("TORSION_10Nm",  "fea_torsion_stress",     2, 10, 3, 15, "iso", "Stress intensity, MPa", None, "Torsion, 10 N·m — stress intensity (2 × maximum shear)", "maximum shear 233 MPa · deformation ×15"),
     ("TORSION_10Nm",  "fea_torsion_vonmises",   2, 9, 3, 15, "iso", "von Mises, MPa", None, "Torsion, 10 N·m — von Mises stress", "peak 404 MPa · deformation ×15"),
     ("TORSION_10Nm",  "fea_torsion_deflection", 1, 3, 0, 15, "iso", "Displacement, mm", None, "Torsion, 10 N·m — resultant displacement", "twist 10.3° over 200 mm · deformation ×15"),
-    ("TORSION_10Nm",  "fea_torsion_fos",        4, 0, 0, 0,  "top", "Factor of safety", 10.0, "Torsion, 10 N·m — factor of safety against yield", "yield strength 880 MPa · minimum 2.18 (von Mises basis), 2.36 on shear yield"),
+    ("TORSION_10Nm",  "fea_torsion_fos",        4, 0, 0, 0,  "top", "Factor of safety", 10.0, "Torsion, 10 N·m — factor of safety against yield", "yield strength 880 MPa · minimum 2.18 (von Mises basis), 1.88 (Tresca basis, stress intensity 467 MPa)"),
 ]
 
 def fmt(v, vmax):
