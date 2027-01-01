@@ -14,7 +14,7 @@ Design and validation of a 10-hole Ti-6Al-4V locking compression plate (LCP) for
 | Healing model | Simulink model of how load moves from the plate to the callus as the bone heals |
 | Report | [`output/report.docx`](output/report.docx), generated from the result files |
 
-Material (project specification): Ti-6Al-4V, E = 114 GPa, ν = 0.34, σy = 880 MPa, τy = 550 MPa, ρ = 4430 kg/m³.
+Material (project specification): Ti-6Al-4V, E = 114 GPa, ν = 0.34, σy = 880 MPa, τy = 440 MPa (Tresca, 0.5 × σy), ρ = 4430 kg/m³.
 
 ![Plate on the fractured tibia](output/assembly_iso.png)
 

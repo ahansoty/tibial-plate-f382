@@ -59,7 +59,7 @@ Const NU As Double = 0.34
 Const RHO As Double = 4430
 Const SIG_Y_PA As Double = 880000000#
 Const SIG_UTS_PA As Double = 950000000#
-Const TAU_Y_PA As Double = 550000000#
+Const TAU_Y_PA As Double = 440000000#   ' Tresca shear yield = 0.5 x SIG_Y_PA
 
 ' ---- mesh ----
 Const MESH_MAX_MM As Double = 2
@@ -384,7 +384,7 @@ Private Sub RunTorsionStudy()
     tauMax = intMax / 2
     rCorner = Sqr((THICKNESS_MM / 2) ^ 2 + (WIDTH_MM / 2) ^ 2)
     thetaRad = uMax / rCorner
-    fosShear = TAU_Y_PA / 1000000# / tauMax
+    fosShear = Int(TAU_Y_PA / 1000000# / tauMax * 100#) / 100#    ' reported rounded down to two decimals (conservative)
     ' analytical reference: rectangular section b x t, alpha/beta from Roark (b/t = 3.11)
     gMod = E_PA / (2 * (1 + NU))
     jTors = 0.284 * WIDTH_MM * THICKNESS_MM ^ 3
@@ -392,10 +392,10 @@ Private Sub RunTorsionStudy()
     tauAnalytic = TORQUE_NM / (0.267 * WIDTH_MM * THICKNESS_MM ^ 2 * 1E-09) / 1000000#
     LogMsg "   max von Mises = " & Format(vmMax, "0.0") & " MPa, max stress intensity = " & Format(intMax, "0.0") & " MPa -> max shear = " & Format(tauMax, "0.0") & " MPa"
     LogMsg "   free-end URES max = " & Format(uMax, "0.0000") & " mm -> twist = " & Format(thetaRad * 180 / PI, "0.000") & " deg over 200 mm (analytical solid bar: " & Format(thetaAnalytic * 180 / PI, "0.000") & " deg, tau " & Format(tauAnalytic, "0.0") & " MPa)"
-    LogMsg "   FOS (shear yield 550 MPa / max shear) = " & Format(fosShear, "0.00") & "; FOS (von Mises / 880 MPa) = " & Format(SIG_Y_PA / 1000000# / vmMax, "0.00")
+    LogMsg "   FOS (Tresca shear yield 440 MPa / max shear = yield 880 MPa / stress intensity, rounded down) = " & Format(fosShear, "0.00") & "; FOS (von Mises / 880 MPa) = " & Format(SIG_Y_PA / 1000000# / vmMax, "0.00")
     Print #resultsCsv, "TORSION_10Nm,10 N.m torque about the plate axis; -X end fixed; +X end loaded," & _
         Format(vmMax, "0.00") & "," & Format(tauMax, "0.00") & "," & Format(uMax, "0.0000") & "," & Format(thetaRad * 180 / PI, "0.0000") & "," & _
-        Format(TAU_Y_PA / 1000000#, "0") & "," & Format(fosShear, "0.000") & ",max shear (INT/2) vs shear yield," & nEl & "," & nNd & "," & Format(MESH_MAX_MM, "0.0") & "," & Format(MESH_MIN_MM, "0.0") & "," & _
+        Format(TAU_Y_PA / 1000000#, "0") & "," & Format(fosShear, "0.00") & ",max shear (INT/2) vs shear yield," & nEl & "," & nNd & "," & Format(MESH_MAX_MM, "0.0") & "," & Format(MESH_MIN_MM, "0.0") & "," & _
         Format(TORQUE_NM, "0.00") & "," & Format(tauAnalytic, "0.0") & ",,,," & Format(vmGlobal, "0.00")
     Check "torsion FOS > 1.0", fosShear > 1#
 

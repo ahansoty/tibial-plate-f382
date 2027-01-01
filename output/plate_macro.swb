@@ -674,7 +674,7 @@ Private Sub ApplyMaterial()
     Print #f, "    <point x=""3.0"" y=""1.0""/>"
     Print #f, "  </curves>"
     Print #f, "  <classification name=""Project Titanium"">"
-    Print #f, "    <material name=""" & MAT_NAME & """ description=""Ti-6Al-4V (Grade 5) per project specification: E = 114 GPa, yield = 880 MPa, shear yield = 550 MPa, Poisson 0.34, density 4430 kg/m^3. Sources: ASTM B265, ASM Handbook Vol. 2."">"
+    Print #f, "    <material name=""" & MAT_NAME & """ description=""Ti-6Al-4V (Grade 5) per project specification: E = 114 GPa, yield = 880 MPa, shear yield = 440 MPa (Tresca, 0.5 x yield), Poisson 0.34, density 4430 kg/m^3. Sources: ASTM B265, ASM Handbook Vol. 2."">"
     Print #f, "      <shaders>"
     Print #f, "        <pwshader2 name=""satin finish titanium"" isNewShader=""1"" path=""\metal\titanium\satin finish titanium.p2m""/>"
     Print #f, "        <cgshader2 name=""defaultplastic"" ignorescolor=""false""/>"

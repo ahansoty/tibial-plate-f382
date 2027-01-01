@@ -37,6 +37,8 @@ material_line = re.search(r"material '([^']+)': E = ([\d.]+) GPa, nu = ([\d.]+),
 f = lambda x, n=1: f"{float(x):,.{n}f}"
 vm_b = float(bend["max_von_mises_MPa"]); u_b = float(bend["max_displacement_mm"]); fos_b = float(bend["FOS"])
 tau_t = float(tors["max_shear_MPa"]); vm_t = float(tors["max_von_mises_MPa"]); th_t = float(tors["angular_deflection_deg"]); fos_t = float(tors["FOS"])
+tau_y = float(tors["strength_limit_MPa"])      # Tresca shear yield, 0.5 x yield strength
+int_t = 2 * tau_t                              # stress intensity = 2 x maximum shear
 M_b = float(bend["applied_moment_or_torque_Nm"]); sig_nom = float(bend["nominal_stress_MPa"])
 tau_nom = float(tors["nominal_stress_MPa"])
 nel_b, nnd_b = bend["elements"], bend["nodes"]
@@ -128,7 +130,7 @@ r = t.add_run("Engineering report\n"); r.font.size = Pt(12)
 r = t.add_run(f"{datetime.date.today().strftime('%d %B %Y')}\n\n"); r.font.size = Pt(12)
 r = t.add_run("Tools: SOLIDWORKS 2025 SP5 with SOLIDWORKS Simulation (linear static FEA), MATLAB R2026a / Simulink, Python 3.13\n")
 r.font.size = Pt(10.5)
-r = t.add_run("Material: Ti-6Al-4V (ASTM B265 Grade 5), E = 114 GPa, σy = 880 MPa, τy = 550 MPa, ν = 0.34, ρ = 4430 kg/m³")
+r = t.add_run("Material: Ti-6Al-4V (ASTM B265 Grade 5), E = 114 GPa, σy = 880 MPa, τy = 440 MPa (Tresca, 0.5 × σy), ν = 0.34, ρ = 4430 kg/m³")
 r.font.size = Pt(10.5)
 doc.add_page_break()
 
@@ -142,8 +144,9 @@ para(f"A 10-hole, 200 mm × 14 mm × 4.5 mm titanium locking compression plate (
      f"stress in bending is {f(vm_b)} MPa at the edge of the screw hole nearest the loading roller, giving a factor "
      f"of safety of {f(fos_b,2)} against the 880 MPa yield strength; the mid-span deflection is {f(u_mid,3)} mm, "
      f"corresponding to an F382 bending stiffness K = {f(k_bend,1)} N/mm and a bending structural stiffness EIₑ = {f(eie,2)} N·m². "
-     f"In torsion the peak shear stress is {f(tau_t)} MPa (factor of safety {f(fos_t,2)} against the 550 MPa shear "
-     f"yield strength) with a twist of {f(th_t,2)}° over the 200 mm length. "
+     f"In torsion the peak shear stress is {f(tau_t)} MPa (stress intensity {f(int_t)} MPa), a factor of safety of "
+     f"{f(fos_t,2)} (rounded down) against yield on the Tresca criterion (shear yield {tau_y:.0f} MPa = 0.5 × 880 MPa), "
+     f"with a twist of {f(th_t,2)}° over the 200 mm length. "
      + ("Both load cases therefore satisfy the FOS > 1.0 acceptance criterion adopted for the ASTM F382 static test. "
         if fos_pass else "The FOS > 1.0 acceptance criterion is not met in every load case; see Section 7. ")
      + f"A Simulink lumped-parameter model of the plate and the stiffening callus shows the plate stress falling from "
@@ -210,7 +213,7 @@ table(["Property", "Value", "Source / note"], [
     ["Poisson's ratio ν", "0.34", "project specification"],
     ["Shear modulus G = E / 2(1+ν)", "42.5 GPa", "derived"],
     ["Yield strength σy (0.2 %)", "880 MPa", "project specification; ASTM B265 Grade 5 minimum 828 MPa"],
-    ["Shear yield strength τy", "550 MPa", "project specification (≈ 0.62 σy)"],
+    ["Shear yield strength τy", f"{tau_y:.0f} MPa", "Tresca criterion, 0.5 σy"],
     ["Ultimate tensile strength", "950 MPa", "ASTM B265 Grade 5 minimum 895 MPa (used only for the Simulation material card)"],
     ["Density ρ", "4430 kg/m³", "project specification"],
 ], widths=[5.0, 2.8, 8.4])
@@ -338,7 +341,7 @@ table(["Quantity", "Study 1 – F382 bending", "Study 2 – torsion"], [
     ["F382 bending stiffness K = P/δ", f"{f(k_bend,1)} N/mm", "–"],
     ["F382 bending structural stiffness EIₑ = K·h²(3a+2h)/12", f"{f(eie,2)} N·m² (gross-section EI = {f(ei_gross,2)} N·m²)", "–"],
     ["Angular deflection", "–", f"{f(th_t,2)}° over 200 mm (solid rectangular bar: 7.44°)"],
-    ["Strength limit", "σy = 880 MPa", "τy = 550 MPa"],
+    ["Strength limit", "σy = 880 MPa", f"τy = {tau_y:.0f} MPa (Tresca, 0.5 σy)"],
     ["Factor of safety", f"{f(fos_b,2)}", f"{f(fos_t,2)}"],
     ["Acceptance (FOS > 1.0)", "PASS" if fos_b > 1 else "FAIL", "PASS" if fos_t > 1 else "FAIL"],
 ], widths=[5.6, 5.3, 5.3])
@@ -443,7 +446,8 @@ h("7.3 ASTM F382 pass/fail assessment", 2)
 para(f"The acceptance criterion adopted for this project is a factor of safety above 1.0 against yield under the proof "
      f"loads, i.e. no permanent deformation of the plate at 500 N in four-point bending (M = {f(M_b,2)} N·m) or at "
      f"10 N·m in torsion. Study 1 gives FOS = {f(fos_b,2)} (von Mises {f(vm_b)} MPa versus σy = 880 MPa) and Study 2 gives "
-     f"FOS = {f(fos_t,2)} (max shear {f(tau_t)} MPa versus τy = 550 MPa; von Mises {f(vm_t)} MPa gives {880/vm_t:.2f}). "
+     f"FOS = {f(fos_t,2)} on the Tresca criterion (stress intensity {f(int_t)} MPa versus σy = 880 MPa, equivalently max shear "
+     f"{f(tau_t)} MPa versus τy = {tau_y:.0f} MPa, rounded down to two decimals; von Mises {f(vm_t)} MPa gives {880/vm_t:.2f}). "
      + (f"Both load cases pass. The margin in bending is the smaller one: the plate would reach yield at a total load of "
         f"about {500*fos_b:.0f} N, i.e. a bending moment of about {M_b*fos_b:.1f} N·m, which places the bending strength of the "
         f"plate in the range reported for small-fragment titanium tibial plates. "
